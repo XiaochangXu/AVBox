@@ -1,0 +1,50 @@
+{
+  "pkg_cycles": {
+    "mutual": 4,
+    "clusters": 6,
+    "cyclic_nodes": 15,
+    "largest": 3,
+    "pairs": [
+      [
+        "com.github.avbox.osc.bean",
+        "com.github.avbox.osc.util"
+      ],
+      [
+        "com.github.avbox.osc.subtitle.format",
+        "com.github.avbox.osc.subtitle.model"
+      ],
+      [
+        "com.github.avbox.osc.ui.components",
+        "com.github.avbox.osc.ui.platform"
+      ],
+      [
+        "com.github.catvod.crawler",
+        "com.undcover.freedom.pyramid"
+      ]
+    ]
+  },
+  "scc_full": {
+    "mutual": 4,
+    "clusters": 6,
+    "cyclic_nodes": 15,
+    "largest": 3,
+    "pairs": [
+      [
+        "com.github.avbox.osc.bean",
+        "com.github.avbox.osc.util"
+      ],
+      [
+        "com.github.avbox.osc.subtitle.format",
+        "com.github.avbox.osc.subtitle.model"
+      ],
+      [
+        "com.github.avbox.osc.ui.components",
+        "com.github.avbox.osc.ui.platform"
+      ],
+      [
+        "com.github.catvod.crawler",
+        "com.undcover.freedom.pyramid"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "non_ui": 47,
+  "ui": {},
+  "non_ui_files": {
+    "app/src/main/kotlin/com/github/avbox/osc/player/engine/EngineTrackSelection.kt": [
+      372,
+      372,
+      373,
+      376,
+      377,
+      377,
+      379,
+      381,
+      382,
+      384,
+      385,
+      387,
+      388,
+      391,
+      465,
+      478,
+      479,
+      480,
+      481,
+      482,
+      483,
+      484,
+      485,
+      486,
+      487,
+      488,
+      489,
+      490,
+      491,
+      492,
+      493,
+      494,
+      495
+    ],
+    "app/src/python/kotlin/com/undcover/freedom/pyramid/PyLog.kt": [
+      344
+    ],
+    "app/src/python/kotlin/com/undcover/freedom/pyramid/PythonSpider.kt": [
+      79,
+      91
+    ],
+    "shared/source/src/jvmSharedMain/kotlin/com/github/avbox/osc/api/TmdbApi.kt": [
+      191,
+      191,
+      429
+    ],
+    "shared/source/src/jvmSharedMain/kotlin/com/github/avbox/osc/player/danmu/DanmakuApi.kt": [
+      60,
+      61,
+      62,
+      63
+    ],
+    "shared/source/src/jvmSharedMain/kotlin/com/github/avbox/osc/sourcedata/SourceHelper.kt": [
+      61
+    ],
+    "shared/source/src/jvmSharedMain/kotlin/com/github/avbox/osc/sourcedata/SourceResultParser.kt": [
+      192
+    ],
+    "shared/source/src/jvmSharedMain/kotlin/com/github/catvod/crawler/js/Trans.kt": [
+      14,
+      15
+    ]
+  }
+}
