@@ -1,0 +1,57 @@
+
+name: Bug 反馈
+description: 报告应用中遇到的问题
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请尽可能提供详细信息。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清楚描述遇到的问题。
+      placeholder: 描述问题...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开应用
+        2. 点击...
+        3. 出现问题
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      placeholder: 例如 1.2.2
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: 设备型号
+      placeholder: 例如 Pixel 10
+
+  - type: input
+    id: android
+    attributes:
+      label: Android 版本
+      placeholder: 例如 Android 17
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 附上日志、截图等信息。
