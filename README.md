@@ -1,7 +1,3 @@
-<div align="right">
-  <a href="skill/SKILL.md">Project Rules</a>
-</div>
-
 <div align="center">
   <img src="images/avbox.svg" width="120" alt="AVBox"/>
   <br/>
