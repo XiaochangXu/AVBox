@@ -6,6 +6,7 @@
   测试源集（test / androidTest / androidUnitTest / commonTest / jvmTest / jvmSharedTest）
   与 vendored 目录（libs/、quickjs/、pyramid/）不在判定域。
 - `code_projection`：注释与字符串字面量整体替换为空格，保留行号与列位。
+- `comment_projection`：只保留注释文本，代码与字符串字面量替换为空格，保留行号与列位。
 - `string_literals`：按出现顺序产出 (行号, 原始字面量内容, 引号形态)；
   不做 `\\uXXXX` 解码（已知扫描盲区：转义形式的中文按非 CJK 处理）。
 """
@@ -68,11 +69,12 @@ def rel(path):
 
 
 def _scan(text):
-    """单遍状态机，返回 (code_projection, literals)。
+    """单遍状态机，返回 (code_projection, comment_projection, literals)。
 
     literals: [{'line': int, 'end': int, 'value': str, 'kind': 'str'|'raw'|'char'}]
     """
     out = []
+    com = []
     literals = []
     i = 0
     n = len(text)
@@ -84,21 +86,26 @@ def _scan(text):
         if ch == "/" and nxt == "/":
             while i < n and text[i] != "\n":
                 out.append(" ")
+                com.append(text[i])
                 i += 1
             continue
 
         if ch == "/" and nxt == "*":
             out.append("  ")
+            com.append("/*")
             i += 2
             while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
                 if text[i] == "\n":
                     out.append("\n")
+                    com.append("\n")
                     line += 1
                 else:
                     out.append(" ")
+                    com.append(text[i])
                 i += 1
             if i < n:
                 out.append("  ")
+                com.append("*/")
                 i += 2
             continue
 
@@ -106,16 +113,20 @@ def _scan(text):
             start_line = line
             start = i
             out.append("   ")
+            com.append("   ")
             i += 3
             while i < n and not text.startswith('"""', i):
                 if text[i] == "\n":
                     out.append("\n")
+                    com.append("\n")
                     line += 1
                 else:
                     out.append(" ")
+                    com.append(" ")
                 i += 1
             if i < n:
                 out.append("   ")
+                com.append("   ")
                 i += 3
             literals.append({"line": start_line, "end": line, "value": text[start:i], "kind": "raw"})
             continue
@@ -125,22 +136,27 @@ def _scan(text):
             start_line = line
             start = i
             out.append(" ")
+            com.append(" ")
             i += 1
             while i < n:
                 c = text[i]
                 if c == "\\" and i + 1 < n:
                     out.append("  ")
+                    com.append("  ")
                     i += 2
                     continue
                 if c == quote:
                     out.append(" ")
+                    com.append(" ")
                     i += 1
                     break
                 if c == "\n":
                     out.append("\n")
+                    com.append("\n")
                     line += 1
                 else:
                     out.append(" ")
+                    com.append(" ")
                 i += 1
             kind = "char" if quote == "'" else "str"
             literals.append({"line": start_line, "end": line, "value": text[start:i], "kind": kind})
@@ -148,10 +164,14 @@ def _scan(text):
 
         if ch == "\n":
             line += 1
-        out.append(ch)
+            out.append(ch)
+            com.append(ch)
+        else:
+            out.append(ch)
+            com.append(" ")
         i += 1
 
-    return "".join(out), literals
+    return "".join(out), "".join(com), literals
 
 
 def code_projection(text):
@@ -159,9 +179,14 @@ def code_projection(text):
     return _scan(text)[0]
 
 
+def comment_projection(text):
+    """只保留注释文本的投影，代码与字符串替换为空格（保留换行与列位）。"""
+    return _scan(text)[1]
+
+
 def string_literals(text):
     """按出现顺序返回字符串/字符字面量。"""
-    return _scan(text)[1]
+    return _scan(text)[2]
 
 
 CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")

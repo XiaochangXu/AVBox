@@ -33,7 +33,11 @@ Android 端在 `App.attachBaseContext` 中先安装 `AndroidPlatformEnv` 再执�
 
 ## 设置键的写入口边界
 
-设置项的读写集中在 `shared/core` 的 `osc/data/settings/` 下各 `*SettingsStore`，设置键清单在 `SettingsKeys.kt`，常量定义在 `KVKeys.kt`。UI 只读 Store 暴露的状态，不直接读写 KV；设置键的落盘位置与复杂类型登记由 `.tools/settings_gate.py` 检查，具体判定规则与豁免范围见该脚本顶部的 docstring。
+已收口的设置项读写集中在 `shared/core` 的 `osc/data/settings/` 下各 `*SettingsStore`，已收口键名单在 `SettingsKeys.ALL`（定义在 `SettingsKeys.kt`），键常量定义在 `KVKeys.kt`。界面只订阅 Store 暴露的状态，不引用设置 Store 或直接读写这批键。新增设置项写入对应 `*SettingsStore` 时，须把键登记进 `SettingsKeys.ALL`，复杂类型同时在 `KVKeySpec` 登记。
+
+`SettingsKeys.ALL` 不是全部 KV 键的清单。点播接口地址 `API_URL`（由 `ConfigRepository` 等写）、`TMDB_*` 与订阅列表（由 `ConfigManageViewModel` 等处写）、ISO 格式开关 `ISO_LPCM`（由 `IsoSettings` 写）、应用语言 `app_language`（由 `LanguageManager` 与桌面端 `DesktopLanguage` 写）以及桌面端 `DesktopConfig` 管理的键等尚未纳入该名单，由各自现有入口直接读写。改动这些存量键时沿用现有入口；如需迁入 Store 收口，须迁完所有读写点，使其他业务代码改为经 Store 读写而不再引用该 `KVKeys` 常量，并把键登记进 `SettingsKeys.ALL`。
+
+`.tools/settings_gate.py` 检查已收口键的写入口边界与复杂类型登记，名单外键的直写不受该门禁拦截；具体判定规则与豁免范围见该脚本顶部的 docstring。
 
 ## 日志与单测注意
 

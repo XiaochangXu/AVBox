@@ -2,7 +2,7 @@
 
 Android 界面基于 Jetpack Compose 和 COUI 组件库构建。跨端共享的组件、纯函数规则和部分面板放在 `shared/ui`（主要在 `jvmSharedMain` 与 `androidMain` 源码集），Android 页面宿主、ViewModel 和播放器桥接放在 `app/src/main/kotlin/com/github/avbox/osc/ui/`。界面文案使用 Compose 多平台资源的 `stringResource(Res.string.*)`，资源目录与文案维护规则见 `多语言.md`「资源目录与文案写法」。
 
-本文描述各页面的结构、导航、状态来源与交互规则。分层、单向数据流与播放状态真源的约束见 `AGENTS.md`「结构与状态流」，判定口径分别以 `.tools/ui_layer_gate.py`、`.tools/udf_gate.py` 和 `.tools/playstate_gate.py` 顶部 docstring 为准。跨页面刷新通知走 `shared/core` 的 `UiEvents`（`UiChange.HistoryChanged` 事件），不使用 EventBus，也不经 `App.getVodInfo` / `setVodInfo` 全局单槽传递播放数据。Composable 只负责渲染，可变状态收在 ViewModel 或页面状态容器里并对外暴露只读 `StateFlow` / `State`。
+本文描述各页面的结构、导航、状态来源与交互规则。分层与单向数据流的约束见 `架构约束.md`「结构与状态流」，播放状态真源的约束见 `播放服务.md`「所有权与组件职责」，判定口径分别以 `.tools/ui_layer_gate.py`、`.tools/udf_gate.py` 和 `.tools/playstate_gate.py` 顶部 docstring 为准。跨页面刷新通知走 `shared/core` 的 `UiEvents`（`UiChange.HistoryChanged` 事件），不使用 EventBus，也不经 `App.getVodInfo` / `setVodInfo` 全局单槽传递播放数据。Composable 只负责渲染，可变状态收在 ViewModel 或页面状态容器里并对外暴露只读 `StateFlow` / `State`。
 
 播放器机制见 `播放服务.md`：播放器归属看「所有权与组件职责」，容器挂摘看「挂摘、遮黑与内核复用」，进度统计看「进度统计与存储」，内核切换看「内核细节、换源与轨道字幕」，画中画生命周期看「画中画（PiP）」。持久化与爬虫运行时约束分别见 `KV存储.md`「双端后端与持久化特点」和 `注意事项.md`「契约层与爬虫运行时」。
 

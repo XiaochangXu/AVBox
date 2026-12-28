@@ -1,0 +1,450 @@
+name: Build All Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（留空则取 gradle.properties 的 avboxVersion，可带 v 前缀）'
+        required: false
+        default: ''
+      target:
+        type: choice
+        description: '构建目标（发版必须 both；单端只能配 publish_mode=artifact 取产物）'
+        required: false
+        default: both
+        options:
+          - both
+          - android
+          - desktop
+      publish_mode:
+        type: choice
+        description: 'artifact = 只留 Actions artifact；release = 发布到本仓库 Release（需 target=both）'
+        required: false
+        default: artifact
+        options:
+          - artifact
+          - release
+      prerelease:
+        description: '标记为 Pre-release'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+# 同版本重跑排队而不是互相掐断；留空版本号时不去重。
+concurrency:
+  group: build-all-${{ github.event.inputs.version && github.event.inputs.version || github.run_id }}
+  cancel-in-progress: false
+
+# 版本号只有一个真源：resolve 解析一次，两端都拿同一个值去覆盖 -PavboxVersion，
+# 保证 APK 的 versionName、桌面的 packageVersion 与 release tag 三者一致。
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          IN_VERSION: ${{ github.event.inputs.version }}
+          IN_TARGET: ${{ github.event.inputs.target }}
+          IN_PUBLISH_MODE: ${{ github.event.inputs.publish_mode }}
+        run: |
+          set -euo pipefail
+          # 一个 tag 必须两端同源：单端只准出 artifact，不允许发版。
+          case "$IN_PUBLISH_MODE" in
+            release)
+              if [ "$IN_TARGET" != 'both' ]; then
+                echo "::error::发版必须 target=both（两端同源）；单端请改用 publish_mode=artifact 取产物"
+                exit 1
+              fi
+              ;;
+          esac
+          v="$(printf '%s' "${IN_VERSION:-}" | tr -d '[:space:]')"
+          if [ -z "$v" ]; then
+            raw="$(grep -E '^avboxVersion=' gradle.properties | cut -d= -f2 | tr -d '[:space:]' || true)"
+            [ -n "$raw" ] || { echo "::error::gradle.properties 里没有 avboxVersion，且未输入版本号"; exit 1; }
+            v="$raw"
+            echo "::notice::未输入版本号，取 gradle.properties: $v"
+          fi
+          v="${v#[vV]}"
+          [ -n "$v" ] || { echo "::error::版本号为空"; exit 1; }
+          case "$v" in
+            *[!0-9A-Za-z._-]*) echo "::error::非法版本号: $v（只允许数字、字母、点、下划线、连字符）"; exit 1 ;;
+          esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          echo "version=$v  tag=v$v"
+
+  android:
+    needs: resolve
+    if: needs.resolve.result == 'success' && github.event.inputs.target != 'desktop'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Python 3.10 (Chaquopy build Python)
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install required SDK/NDK & verify
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n1)"
+          [ -n "$SDKMANAGER" ] || { echo "::error::找不到 sdkmanager"; exit 1; }
+
+          sdkmanager() { "$SDKMANAGER" "$@"; }
+
+          echo "== 仓库里可用的 API 37 平台 / NDK 27 =="
+          ALL="$(sdkmanager --list 2>/dev/null)" || true
+          # 版本号必须后接空白才算稳定包，避免把 build-tools;38.0.0-rc1 截成不存在的 build-tools;38.0.0
+          PLATFORM="$(echo "$ALL" | grep -oE 'platforms;android-37(\.[0-9]+)?[[:space:]]' | sed -E 's/[[:space:]]+$//' | sort -V | tail -n1 || true)"
+          NDK="$(echo "$ALL" | grep -oE 'ndk;27\.2\.12479018' | sort -V | tail -n1 || true)"
+          BUILD_TOOLS="$(echo "$ALL" | grep -oE 'build-tools;3[0-9]+\.[0-9]+\.[0-9]+[[:space:]]' | sed -E 's/[[:space:]]+$//' | sort -V | tail -n1 || true)"
+          echo "PLATFORM=$PLATFORM  NDK=$NDK  BUILD_TOOLS=$BUILD_TOOLS"
+          [ -n "$PLATFORM" ] || { echo "::error::仓库里找不到 android-37 平台"; exit 1; }
+          [ -n "$NDK" ] || { echo "::error::仓库里找不到 ndk;27.2.12479018"; exit 1; }
+
+          # --licenses 在无待接受许可时会因管道 broken pipe 返回非 0,故忽略其结果
+          yes 2>/dev/null | sdkmanager --licenses > /dev/null 2>&1 || true
+          ARGS=("$PLATFORM" "$NDK")
+          [ -n "$BUILD_TOOLS" ] && ARGS+=("$BUILD_TOOLS")
+          sdkmanager "${ARGS[@]}"
+
+          test -d "$SDK_ROOT/platforms/${PLATFORM#platforms;}" \
+            || { echo "::error::$PLATFORM 未安装"; exit 1; }
+          test -d "$SDK_ROOT/ndk/${NDK#ndk;}" || { echo "::error::$NDK 未安装"; exit 1; }
+          python3 -c "import sys; print('build python:', sys.version)"
+
+      - name: chmod gradlew
+        run: chmod +x gradlew
+
+      - name: Restore signing material
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for pair in \
+            "RELEASE_KEYSTORE_BASE64=$KEYSTORE_BASE64" \
+            "RELEASE_STORE_PASSWORD=$STORE_PASSWORD" \
+            "RELEASE_KEY_ALIAS=$KEY_ALIAS" \
+            "RELEASE_KEY_PASSWORD=$KEY_PASSWORD"; do
+            k="${pair%%=*}"
+            [ -n "${pair#*=}" ] || { echo "::error::缺少签名配置 $k（请在仓库 Settings → Secrets and variables → Actions 中配置）"; exit 1; }
+          done
+
+          echo "::add-mask::$STORE_PASSWORD"
+          echo "::add-mask::$KEY_PASSWORD"
+          KEYSTORE="$RUNNER_TEMP/app-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          test -s "$KEYSTORE" || { echo "::error::RELEASE_KEYSTORE_BASE64 解码失败"; exit 1; }
+          keytool -list -keystore "$KEYSTORE" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null < /dev/null
+          ls -l "$KEYSTORE"
+
+          {
+            echo "ORG_GRADLE_PROJECT_RELEASE_STORE_FILE=$KEYSTORE"
+            echo "ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS=$KEY_ALIAS"
+            echo "ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        env:
+          AVBOX_VERSION: ${{ needs.resolve.outputs.version }}
+        run: ./gradlew assembleRelease "-PavboxVersion=$AVBOX_VERSION" --no-daemon --stacktrace
+
+      - name: Rename & verify APK
+        shell: bash
+        env:
+          AVBOX_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          SRC=app/build/outputs/apk/release/AVBox_release.apk
+          test -f "$SRC" || { echo "::error::未找到 $SRC"; exit 1; }
+
+          OUT="AVBox_${AVBOX_VERSION}_arm64-v8a.apk"
+          cp "$SRC" "$OUT"
+
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner -type f | sort -r | head -n1)"
+          echo "apksigner: $APKSIGNER"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$OUT" || { echo "::error::APK 签名校验失败"; exit 1; }
+          fi
+          echo "size: $(du -h "$OUT" | cut -f1)"
+          {
+            echo '## 校验和 (SHA-256)'
+            echo ''
+            echo '```'
+            sha256sum "$OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK to artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: avbox-apk
+          path: AVBox_*_arm64-v8a.apk
+          if-no-files-found: error
+
+  desktop:
+    needs: resolve
+    if: needs.resolve.result == 'success' && github.event.inputs.target != 'android'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache desktop runtime
+        uses: actions/cache@v6
+        with:
+          path: |
+            desktop/runtime/mpv
+            desktop/runtime/node
+            desktop/runtime/quickjs
+            desktop/runtime/cpython
+          key: avbox-rt-win-x64-${{ hashFiles('tools/prepare-*.ps1', 'pyramid/wheels/**') }}
+
+      - name: Prepare runtimes
+        shell: pwsh
+        run: |
+          ./tools/prepare-mpv.ps1
+          ./tools/prepare-node.ps1
+          ./tools/prepare-quickjs.ps1
+          ./tools/prepare-python.ps1
+
+      - name: Assert runtimes
+        shell: pwsh
+        run: |
+          $need = @(
+            'desktop/runtime/mpv/libmpv-2.dll',
+            'desktop/runtime/node/node.exe',
+            'desktop/runtime/quickjs/quickjs-android-wrapper.dll',
+            'desktop/runtime/cpython/python.exe')
+          foreach ($f in $need) { if (-not (Test-Path $f)) { throw "missing $f" } }
+
+      - name: Build app-image
+        shell: pwsh
+        env:
+          AVBOX_VERSION: ${{ needs.resolve.outputs.version }}
+        run: .\gradlew.bat :desktop:createReleaseDistributable "-PavboxVersion=$env:AVBOX_VERSION" --no-daemon
+
+      - name: Add runtimes
+        shell: pwsh
+        run: |
+          $d = 'desktop\build\compose\binaries\main-release\app\AVBox'
+          New-Item -ItemType Directory -Force "$d\app\runtime" | Out-Null
+          Copy-Item desktop\runtime\mpv "$d\app\runtime\mpv" -Recurse
+          New-Item -ItemType Directory -Force "$d\app\runtime\quickjs" | Out-Null
+          Copy-Item desktop\runtime\quickjs\quickjs-android-wrapper.dll "$d\app\runtime\quickjs\"
+          New-Item -ItemType Directory -Force "$d\desktop\runtime\node" | Out-Null
+          Copy-Item desktop\runtime\node\node.exe "$d\desktop\runtime\node\"
+          Copy-Item desktop\runtime\cpython "$d\desktop\runtime\cpython" -Recurse
+          New-Item -ItemType Directory -Force "$d\pyramid\src" | Out-Null
+          Copy-Item pyramid\src\python "$d\pyramid\src\python" -Recurse
+          Remove-Item "$d\app\skiko-awt-runtime-all*.jar" -ErrorAction SilentlyContinue
+          $py = "$d\desktop\runtime\cpython"
+          Remove-Item "$py\Lib\site-packages\pip*" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "$py\Lib\site-packages\setuptools*" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "$py\Lib\site-packages\wheel*" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "$py\Lib\site-packages\_distutils_hack" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "$py\Lib\site-packages\distutils-precedence.pth" -Force -ErrorAction SilentlyContinue
+          Remove-Item "$py\Scripts" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem $py -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Assert app-image
+        shell: pwsh
+        run: |
+          $d = 'desktop\build\compose\binaries\main-release\app\AVBox'
+          $need = @(
+            'AVBox.exe',
+            'app\app.aot',
+            'app\skiko-windows-x64.dll',
+            'app\runtime\mpv\libmpv-2.dll',
+            'app\runtime\quickjs\quickjs-android-wrapper.dll',
+            'desktop\runtime\node\node.exe',
+            'desktop\runtime\cpython\python.exe',
+            'pyramid\src\python\desktop_runner.py')
+          foreach ($f in $need) { if (-not (Test-Path "$d\$f")) { throw "missing $f" } }
+          $rel = Get-Content "$d\runtime\release" -Raw
+          $mods = @(
+            'jdk.unsupported.desktop', 'jdk.jsobject', 'jdk.xml.dom',
+            'java.net.http', 'jdk.management', 'java.naming', 'java.sql',
+            'jdk.charsets', 'jdk.localedata')
+          foreach ($m in $mods) { if ($rel -notmatch [regex]::Escape($m)) { throw "runtime missing module $m" } }
+
+      - name: Package zip
+        shell: pwsh
+        env:
+          AVBOX_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          $d = 'desktop\build\compose\binaries\main-release\app\AVBox'
+          $zip = "AVBox_${env:AVBOX_VERSION}_win-x64.zip"
+          Compress-Archive -Path $d -DestinationPath $zip -CompressionLevel Optimal
+          $i = Get-Item $zip
+          "zip=$($i.Name) sizeMB=$([math]::Round($i.Length/1MB,1))"
+          $hash = Get-FileHash $zip -Algorithm SHA256
+          @(
+            '## 校验和 (SHA-256)'
+            ''
+            '```'
+            "$($hash.Hash)  $($i.Name)"
+            '```'
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Upload zip to artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: avbox-desktop-win-x64
+          path: AVBox_*_win-x64.zip
+          if-no-files-found: error
+
+  # 严格模式：只允许 target=both，且两端都必须成功——任一端编译失败或被取消都不发版。
+  publish:
+    needs: [resolve, android, desktop]
+    if: >-
+      always() &&
+      needs.resolve.result == 'success' &&
+      needs.android.result == 'success' &&
+      needs.desktop.result == 'success' &&
+      github.event.inputs.target == 'both' &&
+      github.event.inputs.publish_mode == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: 'avbox-*'
+          merge-multiple: true
+          path: dist
+
+      - name: Assert release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+
+          if ! ls AVBox_*_arm64-v8a.apk > /dev/null 2>&1; then
+            echo "::error::APK 产物缺失"; exit 1
+          fi
+          if ! ls AVBox_*_win-x64.zip > /dev/null 2>&1; then
+            echo "::error::桌面 zip 产物缺失"; exit 1
+          fi
+
+          {
+            echo '## 待发布产物'
+            echo ''
+            echo '```'
+            ls -1 AVBox_*
+            echo ''
+            sha256sum AVBox_*
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check if release already exists
+        env:
+          IN_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          echo "::notice::发布目标仓库: $GH_REPO（publish_mode=${{ github.event.inputs.publish_mode }}）"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::$TAG 已有 release：本次就地更新同名产物"
+            if [ -z "$(printf '%s' "${IN_VERSION:-}" | tr -d '[:space:]')" ]; then
+              echo "::error::$TAG 已存在，而版本号是从 gradle.properties 回落来的——覆盖线上发版必须显式输入版本号"
+              exit 1
+            fi
+          else
+            echo "::notice::$TAG 为新版本"
+          fi
+
+      - name: Extract changelog for this version
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC=.github/workflows/changelog.md
+          [ -f "$SRC" ] || { echo "::error::找不到 $SRC"; exit 1; }
+
+          awk -v ver="$TAG" '
+            /^##[[:space:]]/ {
+              if (found) exit
+              line=$0
+              sub(/^##[[:space:]]+/, "", line)
+              sub(/[[:space:]]+$/, "", line)
+              if (line == ver) { found=1; next }
+              next
+            }
+            found {
+              if ($0 ~ /^---[[:space:]]*$/) exit
+              print
+            }
+          ' "$SRC" > release_body.md
+
+          if [ ! -s release_body.md ]; then
+            echo "::warning::$SRC 中未找到版本 $TAG 的条目，Release 正文将为空"
+          fi
+
+          sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' release_body.md || true
+          echo "::notice::release body 行数: $(wc -l < release_body.md)"
+          echo "----- release_body.md -----"
+          cat release_body.md
+          echo "---------------------------"
+
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v3
+        with:
+          repository: ${{ env.GH_REPO }}
+          token: ${{ env.GH_TOKEN }}
+          target_commitish: main
+          tag_name: ${{ needs.resolve.outputs.tag }}
+          name: ${{ needs.resolve.outputs.tag }}
+          files: dist/AVBox_*
+          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          generate_release_notes: false
+          body_path: release_body.md

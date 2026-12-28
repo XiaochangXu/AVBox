@@ -1,0 +1,126 @@
+# Dependabot configuration
+version: 2
+
+updates:
+  # 根目录覆盖所有子模块、libs.versions.toml 与 Gradle Wrapper（Wrapper 不进业务分组，单独提 PR）
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 20
+    cooldown:
+      default-days: 3
+    groups:
+      # 按定义顺序匹配，组靠前的优先；库依赖名是 group:artifact，插件名是插件 ID
+      materialkolor:
+        patterns:
+          - "com.materialkolor:*"
+      compose:
+        patterns:
+          - "androidx.compose:*"
+          - "androidx.compose.*"
+      compose-multiplatform:
+        patterns:
+          - "org.jetbrains.compose"
+          - "org.jetbrains.compose:*"
+          - "org.jetbrains.compose.*"
+      media3:
+        patterns:
+          - "androidx.media3:*"
+          - "org.jellyfin.media3:*"
+      room:
+        patterns:
+          - "androidx.room3:*"
+          - "androidx.sqlite:*"
+      testing:
+        patterns:
+          - "junit:junit"
+          - "org.junit:*"
+          - "org.junit.*"
+          - "androidx.test:*"
+          - "androidx.test.*"
+          - "org.robolectric:*"
+      agp:
+        patterns:
+          - "com.android.application"
+          - "com.android.library"
+          - "com.android.tools:*"
+          - "com.android.tools.*"
+      ksp:
+        patterns:
+          - "com.google.devtools.ksp"
+      chaquopy:
+        patterns:
+          - "com.chaquo.python"
+      coroutines:
+        patterns:
+          - "org.jetbrains.kotlinx:kotlinx-coroutines-*"
+      kotlin:
+        patterns:
+          - "org.jetbrains.kotlin:*"
+          - "org.jetbrains.kotlin.*"
+      coil:
+        patterns:
+          - "io.coil-kt.coil3:*"
+      ui-libs:
+        patterns:
+          - "io.github.kyant0:*"
+      network:
+        patterns:
+          - "com.squareup.okhttp3:*"
+          - "com.squareup.okio:*"
+          - "com.google.code.gson:*"
+      javafx:
+        patterns:
+          - "org.openjfx:*"
+      androidx:
+        patterns:
+          - "androidx.*"
+      misc:
+        patterns:
+          - "com.tencent:*"
+          - "com.thoughtworks.xstream:*"
+          - "me.jessyan:*"
+          - "org.nanohttpd:*"
+          - "org.fourthline.cling:*"
+          - "org.jsoup:*"
+          - "commons-io:*"
+          - "com.googlecode.juniversalchardet:*"
+          - "com.google.zxing:*"
+          - "wang.harlon.quickjs:*"
+          - "com.github.getActivity:*"
+          - "com.github.thegrizzlylabs:*"
+          - "org.json:*"
+          - "com.vaadin.external.google:*"
+          - "net.java.dev.jna:*"
+          - "org.bouncycastle:*"
+          - "org.jetbrains:*"
+          - "javax.*"
+    commit-message:
+      prefix: "build(deps)"
+    labels:
+      - "dependencies"
+      - "gradle"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 3
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci(actions)"
+    labels:
+      - "dependencies"
+      - "github-actions"

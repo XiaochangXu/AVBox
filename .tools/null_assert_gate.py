@@ -6,7 +6,9 @@
   `shared/<mod>/src/<*Main>`）；测试源集不在域内，`libs/coui`、`quickjs` 等
   vendored 代码不在域内（历史口径为“只打印不计”，本脚本不扫也不计）；
 - 判定 = 代码投影里的裸 `!!`（注释与字符串内不计）；
-- 行级例外 = 本行或上一行带 `// null-assert: keep` 并登记理由；
+- 行级例外 = 本行或上一行注释里带 `// null-assert: keep <理由>`（兼容 `keep(理由)`，
+  理由去空白后不少于 2 个字符）；字符串里的标记字样无效，出现 `null-assert: keep`
+  但缺理由等格式不符直接 FAIL（含无违规行的孤立坏标记）；
 - 存量已归零：无基线时按 0 容忍；`--update` 只允许下调，并会按需重建基线文件。
 
 用法：
@@ -29,26 +31,43 @@ KEEP_MARKER = "null-assert: keep"
 ASSERT = "!!"
 
 
-def has_keep(raw_lines, lineno):
-    same = raw_lines[lineno - 1] if 0 <= lineno - 1 < len(raw_lines) else ""
-    prev = raw_lines[lineno - 2] if lineno - 2 >= 0 else ""
-    return KEEP_MARKER in same or KEEP_MARKER in prev
+def extract_reason(tail):
+    tail = tail.split("*/", 1)[0].strip()
+    if tail.startswith("(") and tail.endswith(")"):
+        tail = tail[1:-1].strip()
+    else:
+        tail = tail.lstrip(":：").strip()
+    return tail if len("".join(tail.split())) >= 2 else ""
 
 
 def collect():
     per_file = {}
+    format_errors = []
     for path in _source.iter_source_files():
         raw = path.read_text(encoding="utf-8", errors="replace")
-        raw_lines = raw.splitlines()
+        comments = _source.comment_projection(raw).splitlines()
         projection = _source.code_projection(raw).splitlines()
+        rel_path = _source.rel(path)
+        valid_lines = set()
+        for idx, cline in enumerate(comments):
+            start = 0
+            while True:
+                pos = cline.find(KEEP_MARKER, start)
+                if pos < 0:
+                    break
+                if extract_reason(cline[pos + len(KEEP_MARKER):]):
+                    valid_lines.add(idx + 1)
+                else:
+                    format_errors.append((rel_path, idx + 1))
+                start = pos + len(KEEP_MARKER)
         hits = []
         for lineno, line in enumerate(projection, 1):
-            if ASSERT in line and not has_keep(raw_lines, lineno):
+            if ASSERT in line and lineno not in valid_lines and (lineno - 1) not in valid_lines:
                 hits.append(lineno)
         if hits:
-            per_file[_source.rel(path)] = hits
+            per_file[rel_path] = hits
     total = sum(len(v) for v in per_file.values())
-    return per_file, total
+    return per_file, total, format_errors
 
 
 def raw_total():
@@ -71,9 +90,9 @@ def main():
     parser.add_argument("--update", action="store_true", help="下调基线")
     args = parser.parse_args()
 
-    per_file, total = collect()
+    per_file, total, format_errors = collect()
     baseline = load_baseline()
-    print(f"null_assert_gate: hits={total} baseline={baseline}")
+    print(f"null_assert_gate: hits={total} baseline={baseline} keep_format_errors={len(format_errors)}")
     if args.raw:
         print(f"  raw_literal={raw_total()} stripped={total}")
 
@@ -82,7 +101,13 @@ def main():
             for line in per_file[path]:
                 print(f"  {path}:{line}")
 
+    for path, lineno in format_errors:
+        print(f"  [keep格式] {path}:{lineno}  {KEEP_MARKER} 须附非空理由，如 keep 理由 或 keep(理由)")
+
     if args.update:
+        if format_errors:
+            print("FAIL 存在格式不符的 null-assert: keep 标记，拒绝更新基线")
+            return 1
         if total > baseline:
             print(f"FAIL 基线只允许下调：当前 {total} > 基线 {baseline}")
             return 1
@@ -90,14 +115,14 @@ def main():
             print("BASELINE OMITTED: 判定域已归零，不需要基线文件")
             return 0
         BASELINE.write_text(
-            json.dumps({"total": total, "files": per_file}, ensure_ascii=False, indent=2) + "\n",
+            json.dumps({"total": total, "files": per_file}, ensure_ascii=False, indent=2) + chr(10),
             encoding="utf-8",
-            newline="\n",
+            newline=chr(10),
         )
         print(f"BASELINE UPDATED: {total}")
         return 0
 
-    if total > baseline:
+    if total > baseline or format_errors:
         print("FAIL")
         return 1
 

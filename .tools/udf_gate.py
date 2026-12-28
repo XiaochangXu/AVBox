@@ -15,8 +15,12 @@
   r7  `ui/` 内 `scheduler.set*` / `scheduler.mark*` 直接调度（含 `scheduler?.`）
   r8  public `MutableSharedFlow` / `MutableSharedFlow` 暴露
 - 判定域 = `app/src/main`、`app/src/python`、`shared/<mod>/src/<*Main>`；
-  注释与字符串内不计；行级例外 = 本行或上一行 `// udf: keep(<规则>)` 并登记理由；
-- 基线 `.tools/udf_baseline.json` 只允许下调（`--update` 拒绝上调）。
+  注释与字符串内不计；行级例外 = 本行或上一行注释带 `// udf: keep(<规则>) <理由>`
+  （规则号如 r3，多个用逗号分隔；理由兼容括号包裹写法 `keep(r3)(理由)` 或 `keep(r3) 理由`，
+  去空白后不少于 2 个字符）；只豁免括号内列出的规则号，同一行其它规则不连带豁免；
+  出现 `udf: keep` 字样但缺括号、未知规则号或缺理由（含孤立无违规行的坏标记）直接 FAIL；
+  字符串内的标记字样无效；
+- 基线 `.tools/udf_baseline.json` 只允许下调（`--update` 拒绝上调，且存在坏标记时拒绝更新）。
 
 用法：
   python .tools/udf_gate.py            # 校验（exit 0 = PASS）
@@ -80,10 +84,39 @@ def is_ui(path):
     return "ui" in Path(path).relative_to(_source.REPO_ROOT).parts
 
 
-def keep_marked(raw_lines, lineno):
-    same = raw_lines[lineno - 1] if 0 <= lineno - 1 < len(raw_lines) else ""
-    prev = raw_lines[lineno - 2] if lineno - 2 >= 0 else ""
-    return KEEP_MARKER in same or KEEP_MARKER in prev
+def extract_reason(tail):
+    tail = tail.split("*/", 1)[0].strip()
+    if tail.startswith("(") and tail.endswith(")"):
+        tail = tail[1:-1].strip()
+    else:
+        tail = tail.lstrip(":：").strip()
+    return tail if len("".join(tail.split())) >= 2 else ""
+
+
+def collect_keep_rules(comments):
+    keep_map = {}
+    errors = []
+    for idx, cline in enumerate(comments, 1):
+        start = 0
+        while True:
+            pos = cline.find(KEEP_MARKER, start)
+            if pos < 0:
+                break
+            tail = cline[pos + len(KEEP_MARKER):].lstrip()
+            close = tail.find(")") if tail.startswith("(") else -1
+            if close <= 0:
+                errors.append((idx, "udf: keep 须带括号规则号，如 keep(r3) 理由"))
+            else:
+                inside = tail[1:close]
+                rules = [r.strip() for r in inside.split(",") if r.strip()]
+                if not rules or any(r not in RULES for r in rules):
+                    errors.append((idx, "udf: keep 括号内须为有效规则号（r1-r8，逗号分隔）"))
+                elif not extract_reason(tail[close + 1:]):
+                    errors.append((idx, "udf: keep 括号后须附非空理由"))
+                else:
+                    keep_map.setdefault(idx, set()).update(rules)
+            start = pos + len(KEEP_MARKER)
+    return keep_map, errors
 
 
 def declared_properties(projection):
@@ -107,30 +140,34 @@ def exposed_kind(line, lines, index):
 
 def collect():
     hits = {rule: [] for rule in RULES}
+    format_errors = []
     for path in _source.iter_source_files():
         raw = path.read_text(encoding="utf-8", errors="replace")
-        raw_lines = raw.splitlines()
         projection = _source.code_projection(raw)
         lines = projection.splitlines()
+        comments = _source.comment_projection(raw).splitlines()
+        keep_map, errors = collect_keep_rules(comments)
+        rel_path = _source.rel(path)
+        format_errors.extend((rel_path, ln, msg) for ln, msg in errors)
         ui_file = is_ui(path)
         own_props = declared_properties(projection) if ui_file else set()
 
         for lineno, line in enumerate(lines, 1):
-            if keep_marked(raw_lines, lineno):
-                continue
+            exempt = keep_map.get(lineno, set()) | keep_map.get(lineno - 1, set())
 
-            if EVENTBUS_RE.search(line):
+            if EVENTBUS_RE.search(line) and "r1" not in exempt:
                 hits["r1"].append((path, lineno))
 
             decl = exposed_kind(line, lines, lineno - 1)
             if decl:
                 container = Path(path).stem in STATE_CONTAINERS
                 if decl == "MutableSharedFlow":
-                    hits["r8"].append((path, lineno))
-                elif not container:
+                    if "r8" not in exempt:
+                        hits["r8"].append((path, lineno))
+                elif not container and "r2" not in exempt:
                     hits["r2"].append((path, lineno))
 
-            if ui_file:
+            if ui_file and "r3" not in exempt:
                 write = UI_VALUE_WRITE_RE.search(line)
                 if write:
                     chain = re.sub(r"\s+", "", write.group("chain"))
@@ -139,17 +176,17 @@ def collect():
                         hits["r3"].append((path, lineno))
                 if UI_STORE_WRITE_RE.search(line):
                     hits["r3"].append((path, lineno))
-                if SCHED_RE.search(line):
-                    hits["r7"].append((path, lineno))
+            if ui_file and "r7" not in exempt and SCHED_RE.search(line):
+                hits["r7"].append((path, lineno))
 
-            if SUPPRESS_RE.search(line):
+            if SUPPRESS_RE.search(line) and "r4" not in exempt:
                 hits["r4"].append((path, lineno))
-            if OVERRIDE_VAR_RE.search(line):
+            if OVERRIDE_VAR_RE.search(line) and "r5" not in exempt:
                 hits["r5"].append((path, lineno))
-            if APP_SLOT_RE.search(line):
+            if APP_SLOT_RE.search(line) and "r6" not in exempt:
                 hits["r6"].append((path, lineno))
 
-    return hits
+    return hits, format_errors
 
 
 def load_baseline():
@@ -164,27 +201,33 @@ def main():
     parser.add_argument("--update", action="store_true", help="下调基线")
     args = parser.parse_args()
 
-    hits = collect()
+    hits, format_errors = collect()
     counts = {rule: len(items) for rule, items in hits.items()}
     baseline = load_baseline()
 
     summary = " ".join(f"{rule}={counts[rule]}/{baseline.get(rule, 0)}" for rule in RULES)
-    print(f"udf_gate: {summary}")
+    print(f"udf_gate: {summary} keep_format_errors={len(format_errors)}")
 
     if args.detail:
         for rule in RULES:
             for path, lineno in hits[rule]:
                 print(f"  [{rule}] {_source.rel(path)}:{lineno}")
 
+    for path, lineno, msg in format_errors:
+        print(f"  [keep格式] {path}:{lineno}  {msg}")
+
     if args.update:
+        if format_errors:
+            print("FAIL 存在格式不符的 udf: keep 标记，拒绝更新基线")
+            return 1
         for rule in RULES:
             if counts[rule] > baseline.get(rule, 0):
                 print(f"FAIL 基线只允许下调：{rule} 当前 {counts[rule]} > 基线 {baseline.get(rule, 0)}")
                 return 1
         BASELINE.write_text(
-            json.dumps({"rules": counts}, ensure_ascii=False, indent=2) + "\n",
+            json.dumps({"rules": counts}, ensure_ascii=False, indent=2) + chr(10),
             encoding="utf-8",
-            newline="\n",
+            newline=chr(10),
         )
         print(f"BASELINE UPDATED: {counts}")
         return 0
@@ -192,6 +235,9 @@ def main():
     failed = [rule for rule in RULES if counts[rule] > baseline.get(rule, 0)]
     if failed:
         print("FAIL " + ", ".join(f"{rule}({RULES[rule]})" for rule in failed))
+    if format_errors:
+        print("FAIL udf: keep 格式不符")
+    if failed or format_errors:
         return 1
 
     print("PASS")
