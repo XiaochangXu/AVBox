@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="coui_textfield_clear">清除输入内容</string>
+</resources>

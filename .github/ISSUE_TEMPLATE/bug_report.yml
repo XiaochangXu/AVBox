@@ -1,0 +1,237 @@
+name: Bug 反馈
+description: 报告应用程序的崩溃、播放异常、功能故障或平台兼容性问题
+title: "[Bug] "
+labels:
+  - bug
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先确认：
+        - 使用的是最新正式版，或确认问题在当前版本仍然存在。
+        - 已搜索现有 Issues，避免重复提交。
+        - 尽可能提供清晰的复现步骤和运行环境。
+
+        **关于第三方播放源：**
+        应用本身不提供影视内容或第三方播放源。
+        如果问题涉及某个播放源，请尽量说明源格式、播放协议及问题表现，
+        并确认是否仅在特定播放源中出现。
+
+        **隐私提醒：**
+        请勿公开提交包含账号密码、Cookie、Token、订阅地址、
+        私有播放源、个人服务器地址或其他敏感信息的截图和日志。
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 运行平台
+      description: 问题发生在哪个平台？
+      options:
+        - Android
+        - Windows
+    validations:
+      required: true
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 问题所属模块
+      description: 选择最接近问题所在的功能模块。
+      options:
+        - 安装、启动或更新
+        - 首页、页面布局或导航
+        - 播放源添加、编辑或导入
+        - 播放源解析或加载
+        - 视频播放或音频播放
+        - 播放控制、字幕或音轨
+        - EPG、频道或节目单
+        - 搜索、分类或筛选
+        - 播放历史或收藏
+        - 设置、存储或数据管理
+        - 桌面端专属功能
+        - 性能、卡顿或内存异常
+        - 其他或不确定
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本
+      description: 请填写实际安装的应用版本。
+      placeholder: 例如 1.4.4
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_source
+    attributes:
+      label: 安装来源
+      description: 你是通过什么方式获得的？
+      options:
+        - GitHub Releases
+        - 自行编译
+        - 其他渠道
+        - 不确定
+
+  - type: input
+    id: device_model
+    attributes:
+      label: 设备型号
+      description: 请填写具体设备型号。
+      placeholder: 例如 Pixel 10、Windows
+
+  - type: input
+    id: system_version
+    attributes:
+      label: 操作系统及版本
+      description: 请填写系统版本。
+      placeholder: 例如 Android 17、Windows 11 26H2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source_related
+    attributes:
+      label: 是否与特定播放源有关？
+      description: 用于区分应用问题与第三方播放源问题。
+      options:
+        - 是，仅某一个或部分播放源出现
+        - 否，使用不同播放源均可复现
+        - 不涉及播放源
+        - 不确定
+    validations:
+      required: true
+
+  - type: dropdown
+    id: comparison_test
+    attributes:
+      label: 是否进行过同类应用控制变量测试？
+      description: |
+        仅 Android 问题适用。
+        使用 TargetSdk 相同的同类应用（例如 FongMi 影视）进行对比。
+        如果不了解 TargetSdk，可以选择未测试。
+      options:
+        - 是，其他同类应用也能复现
+        - 否，只有本应用出现此问题
+        - 未进行对比测试
+        - 不适用
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source_format
+    attributes:
+      label: 播放源格式
+      description: 仅在涉及播放源时填写。
+      options:
+        - JSON
+        - py
+        - md5
+        - 其他格式
+        - 不确定
+        - 不涉及
+
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: 媒体格式或播放协议
+      description: 如果是播放问题，请选择对应协议；不清楚可以跳过。
+      options:
+        - HLS (m3u8)
+        - DASH (mpd)
+        - RTSP
+        - RTMP
+        - HTTP / HTTPS
+        - 本地媒体文件
+        - 其他
+        - 不确定
+        - 不涉及
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 请清楚描述遇到的问题，以及发生问题时的具体场景。
+      placeholder: |
+        例如：
+        视频一直处于黑屏状态，等待一段时间仍然无法正常播放。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请尽可能详细地描述操作步骤，确保其他人能够复现。
+      placeholder: |
+        例如：
+        正在播放视频时退出应用，等待30秒再从后台回来，此时视频会一直处于黑屏状态，且有声音。
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+      description: 描述你认为正常情况下应该发生什么。
+      placeholder: |
+        例如：
+        画面应当正常加载并继续播放。
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 描述实际发生的情况，包括错误提示和异常表现。
+      placeholder: |
+        例如：
+        视频画面黑屏，但声音仍然正常播放。
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 问题复现频率
+      options:
+        - 每次都能复现
+        - 经常出现
+        - 偶尔出现
+        - 仅出现过一次
+        - 暂时无法稳定复现
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图或录屏
+      description: 可以上传截图或录屏，帮助开发者理解问题。
+      placeholder: |
+        请直接拖入截图或录屏。
+        涉及个人信息或第三方播放源时，请先打码。
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 错误日志
+      description: |
+        如果应用发生崩溃或异常，请尽可能附上相关日志（安卓端未提供日志打印功能，可以在 AI 的帮助下抓取日志）。
+        请删除其中的账号、密码、Token 和其他敏感信息。
+      placeholder: |
+        在这里粘贴相关错误日志或 Stack Trace。
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: 补充信息
+      description: 其他有助于定位问题的信息。
+      placeholder: |
+        例如：
+        - 是否从某个版本开始出现？
+        - 更新应用前是否正常？
+        - 重启应用后是否仍然存在？

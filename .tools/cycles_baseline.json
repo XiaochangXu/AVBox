@@ -1,0 +1,34 @@
+{
+  "pkg_cycles": {
+    "mutual": 2,
+    "clusters": 4,
+    "cyclic_nodes": 10,
+    "largest": 3,
+    "pairs": [
+      [
+        "com.github.avbox.osc.bean",
+        "com.github.avbox.osc.util"
+      ],
+      [
+        "com.github.catvod.crawler",
+        "com.undcover.freedom.pyramid"
+      ]
+    ]
+  },
+  "scc_full": {
+    "mutual": 2,
+    "clusters": 4,
+    "cyclic_nodes": 10,
+    "largest": 3,
+    "pairs": [
+      [
+        "com.github.avbox.osc.bean",
+        "com.github.avbox.osc.util"
+      ],
+      [
+        "com.github.catvod.crawler",
+        "com.undcover.freedom.pyramid"
+      ]
+    ]
+  }
+}
