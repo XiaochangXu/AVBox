@@ -23,12 +23,6 @@ import com.github.avbox.osc.ui.settings.AppThemeHost
 
 @Composable
 internal fun PlayerSurfaceHost(controller: VideoPlayerController) {
-    val cfg = controller.playerConfig
-    val codecFlow = controller.videoCodecFlow
-    val decodeFlow = remember(cfg, codecFlow) { controller.config.decodeChoiceFlow(cfg) }
-    val decodeChoice by decodeFlow.collectAsState(
-        initial = remember(cfg) { controller.config.decodeChoiceNow(cfg) },
-    )
     val videoRect = controller.state.videoRect
     val danmuAspect = if (videoRect.empty) 0f else videoRect.width.toFloat() / videoRect.height
     AppThemeHost(manageStatusBarIcons = false) {
@@ -80,18 +74,30 @@ internal fun PlayerSurfaceHost(controller: VideoPlayerController) {
                     PlayerLoadingLayer(controller.state)
                 }
             }
-            CouiPlayerOverlay(
-                state = controller.state,
-                actions = controller.actions,
-                decodeChoice = decodeChoice,
-                gestureHandler = controller.gestureHandler,
-                gestureSession = { w, h, sw, y ->
-                    controller.gestureActions.beginSession(w, h, sw, y)
-                },
-                onTapPending = { controller.onGestureTapPending() },
-            )
+            PlayerOverlayWithDecodeChoice(controller)
         }
     }
+}
+
+@Composable
+private fun PlayerOverlayWithDecodeChoice(controller: VideoPlayerController) {
+    val cfg = controller.playerConfig
+    val codecFlow = controller.videoCodecFlow
+    val decodeFlow = remember(cfg, codecFlow) { controller.config.decodeChoiceFlow(cfg) }
+    val decodeChoice by decodeFlow.collectAsState(
+        initial = remember(cfg) { controller.config.decodeChoiceNow(cfg) },
+    )
+    CouiPlayerOverlay(
+        state = controller.state,
+        actions = controller.actions,
+        decodeChoice = decodeChoice,
+        gestureHandler = controller.gestureHandler,
+        gestureSession = { w, h, sw, y ->
+            controller.gestureActions.beginSession(w, h, sw, y)
+        },
+        onTapPending = { controller.onGestureTapPending() },
+        chromeUnloadWhenHidden = true,
+    )
 }
 
 /**

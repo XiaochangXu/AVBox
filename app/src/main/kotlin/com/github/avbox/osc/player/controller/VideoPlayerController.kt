@@ -422,13 +422,6 @@ class VideoPlayerController(
         progressTicking = false
         val view = videoView
         val snapshot = if (view != null && !state.dragging) progressSnapshot() else null
-        AppLog.i(
-            "echo-progress-tick: accepted=${snapshot != null} phase=$progressPhase"
-                + " armed=$armedContentGen kernelGen=${view?.contentGen}"
-                + " uiPosition=${state.position} uiDuration=${state.duration}"
-                + " rawDuration=${snapshot?.durationMs} rawPosition=${snapshot?.positionMs}"
-                + " playing=${view?.isPlaying} state=${view?.playState}",
-        )
         if (snapshot != null) {
             if (snapshot.durationMs > 0) state.updateDuration(snapshot.durationMs)
             if (snapshot.positionMs > 0 || snapshot.durationMs > 0) state.updatePosition(snapshot.positionMs)

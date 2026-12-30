@@ -55,6 +55,12 @@ private val TopBarBatteryIconSize = 16.dp
 
 private const val TopBarTextLineHeightRatio = 1.2f
 
+private val TopBarScrimBrush = Brush.verticalGradient(
+    0f to Color.Black.copy(alpha = 0.65f),
+    0.45f to Color.Black.copy(alpha = 0.28f),
+    1f to Color.Transparent,
+)
+
 @Composable
 private fun topBarLineHeight(mm: Float) = playerTextSize(mm) * TopBarTextLineHeightRatio
 
@@ -188,13 +194,7 @@ fun PlayerTopBar(state: PlayerUiState, actions: PlayerActions, showCast: Boolean
                     Modifier
                         .fillMaxWidth()
                         .height(playerDim(PlayerDims.VS_140))
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.65f),
-                                0.45f to Color.Black.copy(alpha = 0.28f),
-                                1f to Color.Transparent,
-                            )
-                        )
+                        .background(TopBarScrimBrush)
                 )
                 Column(
                     Modifier

@@ -1,11 +1,6 @@
 package com.github.avbox.osc.ui.player
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,9 +22,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,7 +50,6 @@ import com.github.avbox.osc.ui.platform.screenOrientationLandscape
 import com.github.avbox.osc.player.state.PlayerUiState
 import com.github.avbox.osc.util.PlayerTime.stringForTime
 import com.github.avbox.shared.ui.resources.*
-import kotlin.math.abs
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -74,19 +66,11 @@ private const val SEEK_THUMB_DIM = 8f
 
 private const val SEEK_THUMB_ACTIVE_DIM = 12f
 
-private const val SEEK_PLAYBACK_TWEEN_MAX_MS = 2500
-
-private val SeekProgressSpring = spring<Float>(
-    dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = Spring.StiffnessMedium,
-    visibilityThreshold = 0.0005f,
+private val BottomBarBackgroundBrush = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.5f to Color.Black.copy(alpha = 0.35f),
+    1f to Color.Black.copy(alpha = 0.7f),
 )
-
-private class SeekMotionTracker(var lastTarget: Float) {
-    var lastTimeMs: Long = System.currentTimeMillis()
-    var avgStep: Float = 0f
-    var handledTapTick: Int = 0
-}
 
 @Composable
 fun PlayerBottomBar(
@@ -106,13 +90,7 @@ fun PlayerBottomBar(
     Column(
         modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    0.5f to Color.Black.copy(alpha = 0.35f),
-                    1f to Color.Black.copy(alpha = 0.7f),
-                )
-            )
+            .background(BottomBarBackgroundBrush)
             .padding(start = edge, end = edge, top = 10.dp, bottom = bottomPad)
     ) {
         if (!state.previewMode && !state.inlineMode) {
@@ -122,17 +100,7 @@ fun PlayerBottomBar(
                     .padding(bottom = 4.dp)
             ) {
                 PlayerTimePill(state = state, modifier = Modifier.align(Alignment.CenterStart))
-                if (state.netSpeedTopRightVisible && state.netSpeedTopRight.isNotBlank()) {
-                    PlayerInfoPill(modifier = Modifier.align(Alignment.CenterEnd)) {
-                        Text(
-                            text = state.netSpeedTopRight,
-                            color = Color.White,
-                            fontSize = playerTextSize(PlayerDims.TS_20),
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                NetSpeedPill(state = state, modifier = Modifier.align(Alignment.CenterEnd))
             }
         }
 
@@ -184,12 +152,8 @@ fun PlayerBottomBar(
                 )
             }
             if (state.inlineMode) {
-                Text(
-                    text = stringForTime(state.seekPreviewOrPosition) + " / " + stringForTime(state.duration),
-                    color = Color.White,
-                    fontSize = playerTextSize(PlayerDims.TS_20),
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                InlineTimeText(
+                    state = state,
                     modifier = Modifier.padding(start = playerDim(PlayerDims.VS_10)),
                 )
             }
@@ -329,6 +293,8 @@ private const val PLAY_PAUSE_GLYPH_LEFT_RATIO = (1f / 3f + 0.25f) / 2f
 
 const val TRANSPORT_PLAY_PAUSE_TAG = "playerTransportPlayPause"
 
+const val PLAYER_SEEK_CANVAS_TAG = "playerSeekCanvas"
+
 @Composable
 private fun PlayerTransportRow(
     state: PlayerUiState,
@@ -400,6 +366,32 @@ private fun TransportButton(
 }
 
 @Composable
+private fun NetSpeedPill(state: PlayerUiState, modifier: Modifier = Modifier) {
+    if (!state.netSpeedTopRightVisible || state.netSpeedTopRight.isBlank()) return
+    PlayerInfoPill(modifier = modifier) {
+        Text(
+            text = state.netSpeedTopRight,
+            color = Color.White,
+            fontSize = playerTextSize(PlayerDims.TS_20),
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun InlineTimeText(state: PlayerUiState, modifier: Modifier = Modifier) {
+    Text(
+        text = stringForTime(state.seekPreviewOrPosition) + " / " + stringForTime(state.duration),
+        color = Color.White,
+        fontSize = playerTextSize(PlayerDims.TS_20),
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun PlayerInfoPill(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
         modifier.padding(vertical = playerDim(PlayerDims.VS_5)),
@@ -465,7 +457,6 @@ private fun PlayerSeekRow(
 ) {
     var draggingLocal by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableStateOf(0f) }
-    var tapSeekTick by remember { mutableIntStateOf(0) }
 
     val seekActive = draggingLocal || state.dragging
     val trackHeightDp = playerDim(SEEK_TRACK_DIM)
@@ -489,53 +480,9 @@ private fun PlayerSeekRow(
         state.dragging -> (state.seekPreviewPositionMs.toFloat() / state.duration).coerceIn(0f, 1f)
         else -> (state.position.toFloat() / state.duration).coerceIn(0f, 1f)
     }
-    val progressAnim = remember { Animatable(targetFraction) }
-    val tracker = remember { SeekMotionTracker(targetFraction) }
-
-    LaunchedEffect(targetFraction, state.duration, draggingLocal, state.dragging, tapSeekTick) {
-        val isTapSeek = tracker.handledTapTick != tapSeekTick
-        tracker.handledTapTick = tapSeekTick
-        when {
-            state.duration <= 0 || draggingLocal || isTapSeek -> {
-                progressAnim.snapTo(targetFraction)
-                tracker.lastTimeMs = System.currentTimeMillis()
-                tracker.lastTarget = targetFraction
-            }
-            state.dragging -> {
-                progressAnim.animateTo(targetFraction, SeekProgressSpring)
-                tracker.lastTimeMs = System.currentTimeMillis()
-                tracker.lastTarget = targetFraction
-            }
-            else -> {
-                val now = System.currentTimeMillis()
-                val intervalMs = now - tracker.lastTimeMs
-                tracker.lastTimeMs = now
-                val prevTarget = tracker.lastTarget
-                val step = abs(targetFraction - prevTarget)
-                tracker.lastTarget = targetFraction
-                val remaining = abs(progressAnim.value - prevTarget)
-                val avgStep = tracker.avgStep
-                val isSteadyTick = intervalMs in 100L..SEEK_PLAYBACK_TWEEN_MAX_MS.toLong() &&
-                    remaining <= maxOf(step, 0.002f) &&
-                    (if (avgStep > 0f) step <= avgStep * 3f else step <= 3000f / state.duration)
-                if (isSteadyTick) {
-                    tracker.avgStep = if (avgStep > 0f) avgStep * 0.6f + step * 0.4f else step
-                    progressAnim.animateTo(
-                        targetFraction,
-                        tween(
-                            durationMillis = intervalMs.toInt().coerceIn(120, SEEK_PLAYBACK_TWEEN_MAX_MS),
-                            easing = LinearEasing,
-                        ),
-                    )
-                } else {
-                    if (step > 0f && avgStep <= 0f) tracker.avgStep = step
-                    progressAnim.animateTo(targetFraction, SeekProgressSpring)
-                }
-            }
-        }
-    }
 
     var seekModifier = modifier
+        .testTag(PLAYER_SEEK_CANVAS_TAG)
         .height(playerDim(PlayerDims.VS_30))
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -558,7 +505,6 @@ private fun PlayerSeekRow(
             detectTapGestures { offset ->
                 if (state.duration <= 0) return@detectTapGestures
                 val target = (offset.x / size.width * SEEK_MAX).toInt().coerceIn(0, SEEK_MAX)
-                tapSeekTick++
                 actions.onSeekStarted()
                 actions.onSeekPreview(target)
                 actions.onSeekFinished(target)
@@ -597,7 +543,7 @@ private fun PlayerSeekRow(
         }
 
     Canvas(seekModifier) {
-        val fraction = progressAnim.value.coerceIn(0f, 1f)
+        val fraction = targetFraction
         val bufferedFraction =
             if (state.duration > 0) (state.bufferedPercent / 100f).coerceIn(0f, 1f) else 0f
         val trackHeight = trackHeightAnim.value.dp.toPx()
