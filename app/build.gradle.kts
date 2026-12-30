@@ -16,7 +16,7 @@ android {
         applicationId = "com.github.avbox.osc"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 51
+        versionCode = 52
         versionName = providers.gradleProperty("avboxVersion").getOrElse("1.3.2")
         multiDexEnabled = true
         ndk {
