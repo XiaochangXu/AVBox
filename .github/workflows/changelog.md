@@ -1,5 +1,10 @@
+## v1.4.9
+- 修复已知问题：https://github.com/XiaochangXu/AVBox/commit/b171329990d515c4b3ec70ba39dfd318adf8b9d8
+
+---
+
 ## v1.4.8
-- 优化性能：c26ec5cf
+- 优化性能：https://github.com/XiaochangXu/AVBox/commit/c26ec5cfa0018c3489712c20372f8635eb4114dd
 
 ---
 
