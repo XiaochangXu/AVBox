@@ -1,5 +1,5 @@
 ## v1.4.9
-- 修复已知问题：https://github.com/XiaochangXu/AVBox/commit/b171329990d515c4b3ec70ba39dfd318adf8b9d8
+- 修复已知问题：https://github.com/XiaochangXu/AVBox/commit/3420ce371e10b0dd7bab16f24de5dc2e1f15494a https://github.com/XiaochangXu/AVBox/commit/b2c912990efcde5e0f3efbb348312ff01521be8a
 
 ---
 
