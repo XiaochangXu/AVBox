@@ -1,6 +1,8 @@
 package com.github.avbox.desktop
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -180,6 +182,30 @@ class DesktopSourceConfigTest {
         assertEquals(listOf("a"), config.sources.map { it.key })
         assertEquals("video 里的解析规则不得丢", 1, config.parses.size)
         assertEquals("video 里的 flags 不得丢", listOf("qq"), config.flags)
+    }
+
+    @Test
+    fun catalogDropsRuntimeDanmuSearchUrlButKeepsOtherExtras() {
+        val catalog = """
+            {"video":{
+              "danmuSearchUrl":"http://127.0.0.1:6447/danmusearch",
+              "parses":[{"name":"jx","type":1,"url":"https://jx/x"}],
+              "flags":["qq"],
+              "sites":[{"key":"nodejs_a","name":"A","type":3,"api":"/spider/a/3"}]
+            }}
+        """.trimIndent()
+        val body = requireNotNull(DesktopSourceConfig.sitesFromCatalog("https://h/cat/index.js", catalog))
+        val obj = JSONObject(body)
+        assertFalse("本地随机端口弹幕地址不得写入配置正文", obj.has("danmuSearchUrl"))
+        assertEquals(1, obj.getJSONArray("parses").length())
+        assertEquals(1, obj.getJSONArray("flags").length())
+        val withOtherPort = requireNotNull(
+            DesktopSourceConfig.sitesFromCatalog(
+                "https://h/cat/index.js",
+                catalog.replace("6447", "6736"),
+            ),
+        )
+        assertEquals(body, withOtherPort)
     }
 
     @Test

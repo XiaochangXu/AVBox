@@ -15,6 +15,7 @@ import com.github.avbox.osc.ui.page.SUBSCRIBE_SPLIT
 import com.github.avbox.osc.ui.page.parseSubscribe
 import com.google.gson.Gson
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.net.URI
@@ -363,7 +364,12 @@ object DesktopConfigStore {
 
     private fun sameContent(a: String, b: String): Boolean {
         if (a == b) return true
-        return a.filterNot { it.isWhitespace() } == b.filterNot { it.isWhitespace() }
+        val parsedA = runCatching { JsonParser.parseString(a) }.getOrNull()
+        val parsedB = runCatching { JsonParser.parseString(b) }.getOrNull()
+        if (parsedA != null && parsedB != null && parsedA.isJsonObject && parsedB.isJsonObject) {
+            return parsedA == parsedB
+        }
+        return false
     }
 
     private fun maskTarget(url: String): String {

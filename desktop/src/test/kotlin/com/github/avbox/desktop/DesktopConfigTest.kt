@@ -418,6 +418,58 @@ class DesktopConfigTest {
     }
 
     @Test
+    fun nodeCatalogRefreshIgnoresDanmuSearchUrlPortChangeAcrossRestarts() {
+        val label = "https://host/cat/index.js.md5"
+        val cleanBody = requireNotNull(DesktopSourceConfig.sitesFromCatalog(label, catalog))
+        val legacyBody = cleanBody.replaceFirst("{", "{\"danmuSearchUrl\":\"http://127.0.0.1:6447/danmusearch\",")
+        requireNotNull(DesktopConfigStore.importFromText(legacyBody, label))
+
+        DesktopConfigStore.siteCatalogProvider = { catalogWithDanmuPort(6736) }
+        assertTrue("旧格式缓存应被清洗重写一次", DesktopConfigStore.applyRefreshed(fetchCandidate()))
+        val persisted = KV.get("desktop_vod_config_json", "")
+        assertFalse("落盘正文不得再带 danmuSearchUrl", persisted.contains("danmuSearchUrl"))
+        requireNotNull(DesktopConfigStore.loadFromKv())
+
+        DesktopConfigStore.siteCatalogProvider = { catalogWithDanmuPort(6912) }
+        val before = DesktopConfigStore.current()
+        val candidate = fetchCandidate()
+        assertFalse("仅本地端口变化不得再次热更新", DesktopConfigStore.applyRefreshed(candidate))
+        assertTrue("未变化不得替换当前配置对象", before === DesktopConfigStore.current())
+        assertEquals("未变化不得重写落盘正文", persisted, KV.get("desktop_vod_config_json", ""))
+        assertEquals("未变化不得推进代次", candidate.generation, fetchCandidate().generation)
+    }
+
+    @Test
+    fun nodeCatalogRefreshIgnoresKeyOrderAndWhitespace() {
+        val label = "https://host/cat/index.js.md5"
+        val cleanBody = requireNotNull(DesktopSourceConfig.sitesFromCatalog(label, catalog))
+        requireNotNull(DesktopConfigStore.importFromText(cleanBody, label))
+
+        val reordered = """
+            {
+              "video": {
+                "sites": [
+                  { "filterable": 1, "quickSearch": 1, "searchable": 1, "api": "/spider/wogg/3", "type": 3, "name": "玩偶|4K", "key": "nodejs_wogg" },
+                  { "api": "/spider/push/4", "type": 4, "name": "推送", "key": "nodejs_push" },
+                  { "filterable": 1, "quickSearch": 1, "searchable": 1, "api": "/spider/duoduo/3", "type": 3, "name": "多多|4K", "key": "nodejs_duoduo" }
+                ]
+              }
+            }
+        """.trimIndent()
+        DesktopConfigStore.siteCatalogProvider = { reordered }
+        val before = DesktopConfigStore.current()
+        assertFalse("同内容不同字段顺序和空白不得判为变化", DesktopConfigStore.applyRefreshed(fetchCandidate()))
+        assertTrue("未变化不得替换当前配置对象", before === DesktopConfigStore.current())
+
+        DesktopConfigStore.siteCatalogProvider = { reordered.replace("玩偶|4K", "玩偶|4K新") }
+        assertTrue("站点名称真实变化仍须应用", DesktopConfigStore.applyRefreshed(fetchCandidate()))
+        assertEquals("玩偶|4K新", DesktopConfigStore.current().source("wogg")?.name)
+    }
+
+    private fun catalogWithDanmuPort(port: Int): String =
+        catalog.replaceFirst("\"video\":{", "\"video\":{\"danmuSearchUrl\":\"http://127.0.0.1:$port/danmusearch\",")
+
+    @Test
     fun nodeCatalogRefreshDropsWhenActiveSubscriptionChanged() {
         val label = "https://host/cat/index.js.md5"
         requireNotNull(DesktopConfigStore.importFromText(config, label))

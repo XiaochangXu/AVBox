@@ -80,6 +80,7 @@ internal object DesktopSourceConfig {
         }
         if (sites.length() == 0) return null
         video.put("sites", sites)
+        video.remove("danmuSearchUrl")
         return video.toString()
     }
 
