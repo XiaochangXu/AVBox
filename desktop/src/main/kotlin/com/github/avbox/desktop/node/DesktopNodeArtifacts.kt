@@ -477,19 +477,6 @@ class DesktopNodeArtifacts(
             null
         }
 
-        /** 启动节流用：直接拉远端 md5 指纹（不走实例 fetcher，便于宿主侧独立调用）。 */
-        internal fun remoteStamp(md5Url: String): String? {
-            if (md5Url.isEmpty()) return null
-            return parseStamp(download(md5Url))
-        }
-
-        /** 节流用的远端复合版本：index md5 必选，config md5 可选；与 ensureRemote 落盘的 .stamp 同口径。 */
-        internal fun remoteVersion(url: DesktopNodeUrl): String? {
-            val index = remoteStamp(url.md5Url) ?: return null
-            val config = url.configMd5Url?.let { remoteStamp(it) }
-            return composeVersion(index, config)
-        }
-
         internal fun composeVersion(indexMd5: String, configMd5: String?): String =
             if (configMd5.isNullOrEmpty()) indexMd5 else indexMd5 + ":" + configMd5
 

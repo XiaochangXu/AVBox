@@ -130,6 +130,10 @@ private const val TipPollMs = 200L
 
 private const val AutoRefreshDelayMs = 4_000L
 
+private const val AutoRefreshRetryDelayMs = 15_000L
+
+private const val AutoRefreshMaxRetries = 3
+
 private const val WebReopenGuardMs = 2_500L
 
 private class WebReopenGuard {
@@ -305,11 +309,25 @@ fun DesktopApp(
             LaunchedEffect(home) { home.start(null) }
             LaunchedEffect(Unit) {
                 delay(AutoRefreshDelayMs)
-                val refreshed = withContext(Dispatchers.IO) { DesktopRuntime.autoRefreshSubscribe() }
-                if (!refreshed) return@LaunchedEffect
-                configVersion++
-                withContext(Dispatchers.IO) { DesktopRuntime.refreshConfig() }
-                if (navigator.current is DesktopRoute.Home) home.start(null)
+                var retries = 0
+                while (true) {
+                    val result = withContext(Dispatchers.IO) { DesktopRuntime.autoRefreshSubscribe() }
+                    when (result) {
+                        DesktopRuntime.AutoRefreshResult.Changed -> {
+                            configVersion++
+                            withContext(Dispatchers.IO) { DesktopRuntime.refreshConfig() }
+                            if (navigator.current is DesktopRoute.Home) home.start(null)
+                            return@LaunchedEffect
+                        }
+                        DesktopRuntime.AutoRefreshResult.Unchanged -> return@LaunchedEffect
+                        DesktopRuntime.AutoRefreshResult.Busy -> delay(AutoRefreshRetryDelayMs)
+                        DesktopRuntime.AutoRefreshResult.Failed -> {
+                            retries++
+                            if (retries > AutoRefreshMaxRetries) return@LaunchedEffect
+                            delay(AutoRefreshRetryDelayMs)
+                        }
+                    }
+                }
             }
             LaunchedEffect(library) { library.start() }
             LaunchedEffect(queries) { DesktopPlayer.install(queries) }

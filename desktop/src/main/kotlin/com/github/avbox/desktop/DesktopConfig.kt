@@ -2,7 +2,6 @@ package com.github.avbox.desktop
 
 import com.github.avbox.desktop.node.DesktopNodeArtifacts
 import com.github.avbox.desktop.node.DesktopNodeMarks
-import com.github.avbox.desktop.node.DesktopNodeUrl
 import com.github.avbox.osc.api.ConfigParser
 import com.github.avbox.osc.bean.ParseBean
 import com.github.avbox.osc.bean.SourceBean
@@ -16,6 +15,7 @@ import com.github.avbox.osc.ui.page.SUBSCRIBE_SPLIT
 import com.github.avbox.osc.ui.page.parseSubscribe
 import com.google.gson.Gson
 import com.google.gson.JsonObject
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.net.URI
 import java.util.Base64
@@ -28,8 +28,13 @@ sealed class ConfigImport {
     class Failed(val reason: String) : ConfigImport()
 }
 
-/** node 订阅启动刷新候选：target=订阅地址，body=catalog 转出的配置正文，stamp=本次拉到的远端 md5 指纹。 */
-internal class NodeCatalogCandidate(val target: String, val body: String, val stamp: String)
+internal data class RefreshCandidate(val target: String, val body: String, val generation: Long)
+
+internal sealed interface RefreshFetch {
+    data class Ready(val candidate: RefreshCandidate) : RefreshFetch
+    data object Retry : RefreshFetch
+    data object Stop : RefreshFetch
+}
 
 class DesktopConfig(
     val sources: List<SourceBean>,
@@ -168,8 +173,7 @@ object DesktopConfigStore {
 
     private const val KEY_EXACT_MATCH = "desktop_search_exact_match"
 
-    // 站点列表快照对应的 bundle md5 指纹：只在 catalog 重建成功后写入，启动时与远端指纹比对做节流
-    private const val KEY_NODE_STAMP = "desktop_node_catalog_stamp"
+    private const val LEGACY_KEY_NODE_STAMP = "desktop_node_catalog_stamp"
 
     private const val SEARCH_KEYS_NONE = "-"
 
@@ -210,6 +214,8 @@ object DesktopConfigStore {
 
     private val importLock = Any()
 
+    private var configGeneration: Long = 0L
+
     private var lastImportTarget: String = ""
 
     private var lastImportAt: Long = 0L
@@ -226,14 +232,12 @@ object DesktopConfigStore {
     var siteEntryDropper: ((String) -> Unit)? = null
 
     @Volatile
-    var nodeStampProvider: ((DesktopNodeUrl) -> String?)? = null
-
-    @Volatile
     private var current: DesktopConfig = DesktopConfig.EMPTY
 
     fun current(): DesktopConfig = current
 
-    fun loadFromKv(): DesktopConfig {
+    fun loadFromKv(): DesktopConfig = synchronized(importLock) {
+        if (KV.contains(LEGACY_KEY_NODE_STAMP)) KV.delete(LEGACY_KEY_NODE_STAMP)
         val json = KV.get(KEY_JSON, "")
         val label = KV.get(KEY_LABEL, "")
         current = if (json.isEmpty()) {
@@ -241,22 +245,20 @@ object DesktopConfigStore {
         } else {
             DesktopConfig.parse(json, label, KV.get(KEY_HOME, "")) ?: DesktopConfig.EMPTY
         }
+        configGeneration++
         if (json.isNotEmpty() && label.isNotEmpty() && KV.get(KVKeys.API_URL, "").isEmpty()) {
             KV.put(KVKeys.API_URL, label)
         }
         rememberSubscribe(label)
-        return current
+        current
     }
 
-    fun importFromText(text: String, label: String, name: String = ""): DesktopConfig? {
-        val parsed = DesktopConfig.parse(text, label, KV.get(KEY_HOME, "")) ?: return null
-        current = parsed
-        KV.put(KEY_JSON, text)
-        KV.put(KEY_LABEL, label)
-        KV.put(KVKeys.API_URL, label)
+    fun importFromText(text: String, label: String, name: String = ""): DesktopConfig? = synchronized(importLock) {
+        val parsed = DesktopConfig.parse(text, label, KV.get(KEY_HOME, "")) ?: return@synchronized null
+        writeConfigLocked(parsed, text, label)
         rememberSubscribe(if (name.isBlank()) label else name + SUBSCRIBE_SPLIT + label)
         AppLog.i("desktop config imported: ${parsed.sources.size} sites")
-        return parsed
+        parsed
     }
 
     fun importFromOrigin(origin: String, name: String = ""): DesktopConfig? = when (val result = importChecked(origin, name)) {
@@ -279,19 +281,48 @@ object DesktopConfigStore {
         result
     }
 
-    internal fun fetchActiveChangedBody(): Pair<String, String>? {
-        val target = activeSubscribe()
-        if (!autoRefreshable(target)) {
-            AppLog.d(TAG, "config auto refresh skipped: " + maskTarget(target))
-            return null
+    internal fun fetchAutoRefreshCandidate(): RefreshFetch {
+        val (target, generation) = activeRefreshSnapshot() ?: return RefreshFetch.Stop
+        return when {
+            isRemoteNodeSubscribe(target) -> fetchNodeCatalogRefresh(target, generation)
+            autoRefreshable(target) -> fetchJsonRefresh(target, generation)
+            else -> {
+                AppLog.d(TAG, "config auto refresh skipped: " + maskTarget(target))
+                RefreshFetch.Stop
+            }
         }
-        val fetched = fetch(target) ?: return null
+    }
+
+    private fun fetchJsonRefresh(target: String, generation: Long): RefreshFetch {
+        val fetched = fetch(target) ?: return RefreshFetch.Retry
         val body = DesktopConfig.unpackPacked(fetched.text)
-        if (sameContent(body, KV.get(KEY_JSON, ""))) {
-            AppLog.d(TAG, "config auto refresh unchanged: " + maskTarget(target))
-            return null
+        return RefreshFetch.Ready(RefreshCandidate(target, body, generation))
+    }
+
+    private fun fetchNodeCatalogRefresh(target: String, generation: Long): RefreshFetch {
+        val provider = siteCatalogProvider
+        if (provider == null) {
+            AppLog.e(TAG, "node catalog refresh provider missing: " + maskTarget(target), null)
+            return RefreshFetch.Retry
         }
-        return target to body
+        val catalog = try {
+            provider(target)
+        } catch (th: Throwable) {
+            if (th is CancellationException) throw th
+            val message = th.message.orEmpty()
+            AppLog.e(TAG, "node catalog refresh failed: " + maskTarget(target) + " -> " + message, th)
+            return if (message.contains(NOT_NODE_SERVER)) RefreshFetch.Stop else RefreshFetch.Retry
+        }
+        if (catalog.isNullOrBlank()) {
+            AppLog.e(TAG, "node catalog refresh empty: " + maskTarget(target), null)
+            return RefreshFetch.Retry
+        }
+        val body = DesktopSourceConfig.sitesFromCatalog(target, catalog)
+        if (body == null) {
+            AppLog.e(TAG, "node catalog refresh invalid sites: " + maskTarget(target), null)
+            return RefreshFetch.Retry
+        }
+        return RefreshFetch.Ready(RefreshCandidate(target, body, generation))
     }
 
     internal fun autoRefreshable(target: String): Boolean {
@@ -301,55 +332,33 @@ object DesktopConfigStore {
         return DesktopNodeArtifacts.resolve(text.substringBefore('#').substringBefore('?')) == null
     }
 
-    internal fun applyRefreshedBody(target: String, body: String): Boolean = synchronized(importLock) {
+    internal fun applyRefreshed(candidate: RefreshCandidate): Boolean = synchronized(importLock) {
         if (current.isEmpty) return@synchronized false
-        if (activeSubscribe() != target) {
-            AppLog.d(TAG, "config auto refresh dropped: " + maskTarget(target))
+        if (activeSubscribe() != candidate.target) {
+            AppLog.d(TAG, "config auto refresh dropped: " + maskTarget(candidate.target))
             return@synchronized false
         }
-        if (sameContent(body, KV.get(KEY_JSON, ""))) return@synchronized false
-        val parsed = DesktopConfig.parse(body, target, KV.get(KEY_HOME, "")) ?: return@synchronized false
-        current = parsed
-        KV.put(KEY_JSON, body)
-        KV.put(KEY_LABEL, target)
-        KV.put(KVKeys.API_URL, target)
+        if (candidate.generation != configGeneration) {
+            AppLog.i("$TAG config auto refresh stale: " + maskTarget(candidate.target))
+            return@synchronized false
+        }
+        if (sameContent(candidate.body, KV.get(KEY_JSON, ""))) return@synchronized false
+        val parsed = DesktopConfig.parse(candidate.body, candidate.target, KV.get(KEY_HOME, ""))
+            ?: return@synchronized false
+        writeConfigLocked(parsed, candidate.body, candidate.target)
         AppLog.i("desktop config auto refreshed: " + parsed.sources.size + " sites")
         true
     }
 
-    internal fun fetchNodeCatalogChanged(): NodeCatalogCandidate? {
-        val target = activeSubscribe()
-        val url = remoteNodeUrl(target) ?: return null
-        val stamp = nodeStampProvider?.invoke(url) ?: return null
-        if (stamp.equals(KV.get(KEY_NODE_STAMP, ""), ignoreCase = true)) {
-            AppLog.d(TAG, "node catalog auto refresh unchanged: " + maskTarget(target))
-            return null
-        }
-        val provider = siteCatalogProvider ?: return null
-        val catalog = runCatching { provider(target) }.getOrNull() ?: return null
-        val body = DesktopSourceConfig.sitesFromCatalog(target, catalog) ?: return null
-        return NodeCatalogCandidate(target, body, stamp)
+    private fun activeRefreshSnapshot(): Pair<String, Long>? = synchronized(importLock) {
+        if (current.isEmpty) null else activeSubscribe() to configGeneration
     }
 
-    internal fun applyNodeCatalogRefresh(candidate: NodeCatalogCandidate): Boolean = synchronized(importLock) {
-        if (activeSubscribe() != candidate.target) {
-            AppLog.d(TAG, "node catalog auto refresh dropped: " + maskTarget(candidate.target))
-            return@synchronized false
-        }
-        val changed = applyRefreshedBody(candidate.target, candidate.body)
-        // 内容未变也推进版本戳：列表已确认对应该指纹，避免每次启动重复 catalog
-        if (changed || sameContent(candidate.body, KV.get(KEY_JSON, ""))) {
-            KV.put(KEY_NODE_STAMP, candidate.stamp)
-        }
-        changed
-    }
-
-    private fun remoteNodeUrl(target: String): DesktopNodeUrl? {
+    private fun isRemoteNodeSubscribe(target: String): Boolean {
         val text = target.trim()
-        if (!text.startsWith("http://") && !text.startsWith("https://")) return null
-        if (DesktopSourceSupport.spiderKind(text) != DesktopSpiderKind.Node) return null
-        return DesktopNodeArtifacts.resolve(text.substringBefore('#').substringBefore('?'))
-            ?.takeIf { it.localDir == null }
+        if (!text.startsWith("http://") && !text.startsWith("https://")) return false
+        if (DesktopSourceSupport.spiderKind(text) != DesktopSpiderKind.Node) return false
+        return DesktopNodeArtifacts.resolve(text.substringBefore('#').substringBefore('?'))?.localDir == null
     }
 
     private fun sameContent(a: String, b: String): Boolean {
@@ -389,7 +398,7 @@ object DesktopConfigStore {
         if (remote) {
             when (DesktopSourceSupport.spiderKind(target)) {
                 DesktopSpiderKind.Py -> DesktopSourceConfig.singleSite(target, name)?.let { body ->
-                    return applyConfig(body, target, name) { "单站源配置无效" }
+                    return applyConfigLocked(body, target, name) { "单站源配置无效" }
                 }
                 DesktopSpiderKind.Node -> return importNodeCatalog(target, name)
                 DesktopSpiderKind.None -> Unit
@@ -407,7 +416,7 @@ object DesktopConfigStore {
                 },
             )
         val body = DesktopConfig.unpackPacked(fetched.text)
-        return applyConfig(body, target, name) { failureReason(fetched) }
+        return applyConfigLocked(body, target, name) { failureReason(fetched) }
     }
 
     private fun importNodeCatalog(target: String, name: String): ConfigImport {
@@ -431,7 +440,7 @@ object DesktopConfigStore {
                 if (verifier != null && !verifier(target, key)) {
                     return ConfigImport.Failed(CLIENT_JS_UNUSABLE)
                 }
-                return applyConfig(DesktopSourceConfig.clientJsSite(target, name), target, name) { NODE_CATALOG_EMPTY }
+                return applyConfigLocked(DesktopSourceConfig.clientJsSite(target, name), target, name) { NODE_CATALOG_EMPTY }
             }
             if (localTarget) siteEntryDropper?.invoke(target)
             val reason = when {
@@ -445,18 +454,15 @@ object DesktopConfigStore {
         }
         val body = DesktopSourceConfig.sitesFromCatalog(target, catalog)
             ?: return ConfigImport.Failed(NODE_CATALOG_EMPTY)
-        return applyConfig(body, target, name) { NODE_CATALOG_EMPTY }
+        return applyConfigLocked(body, target, name) { NODE_CATALOG_EMPTY }
     }
 
-    private fun applyConfig(body: String, target: String, name: String, reason: () -> String): ConfigImport {
+    private fun applyConfigLocked(body: String, target: String, name: String, reason: () -> String): ConfigImport {
         val parsed = DesktopConfig.parse(body, target, KV.get(KEY_HOME, ""))
             ?: return ConfigImport.Failed(reason().also { rejected ->
                 AppLog.i("desktop config rejected: " + maskTarget(target) + " -> " + rejected)
             })
-        current = parsed
-        KV.put(KEY_JSON, body)
-        KV.put(KEY_LABEL, target)
-        KV.put(KVKeys.API_URL, target)
+        writeConfigLocked(parsed, body, target)
         rememberSubscribe(if (name.isBlank()) target else name + SUBSCRIBE_SPLIT + target)
         AppLog.i("desktop config imported: ${parsed.sources.size} sites")
         val note = if (DesktopSourceSupport.usableCount(parsed.sources) == 0) {
@@ -465,6 +471,14 @@ object DesktopConfigStore {
             null
         }
         return ConfigImport.Ready(parsed, note)
+    }
+
+    private fun writeConfigLocked(parsed: DesktopConfig, body: String, label: String) {
+        current = parsed
+        configGeneration++
+        KV.put(KEY_JSON, body)
+        if (KV.get(KEY_LABEL, "") != label) KV.put(KEY_LABEL, label)
+        if (KV.get(KVKeys.API_URL, "") != label) KV.put(KVKeys.API_URL, label)
     }
 
     fun subscribes(): List<String> = KV.get(KVKeys.SUBSCRIBE_LIST, arrayListOf<String>())
@@ -542,15 +556,15 @@ object DesktopConfigStore {
         KV.put(KEY_EXACT_MATCH, value)
     }
 
-    fun clear() {
+    fun clear() = synchronized(importLock) {
         KV.delete(KEY_JSON)
         KV.delete(KEY_LABEL)
         KV.delete(KEY_HOME)
         KV.delete(KEY_SEARCH_SITES)
         KV.delete(KEY_EXACT_MATCH)
-        KV.delete(KEY_NODE_STAMP)
         KV.delete(KVKeys.API_URL)
         current = DesktopConfig.EMPTY
+        configGeneration++
         lastImportTarget = ""
         lastImport = null
     }

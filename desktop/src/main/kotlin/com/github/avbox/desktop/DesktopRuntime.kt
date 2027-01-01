@@ -1,6 +1,5 @@
 package com.github.avbox.desktop
 
-import com.github.avbox.desktop.node.DesktopNodeArtifacts
 import com.github.avbox.desktop.node.DesktopNodeBridge
 import com.github.avbox.desktop.node.DesktopNodeMarks
 import com.github.avbox.desktop.node.DesktopNodeSource
@@ -26,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 
 object DesktopRuntime {
+
+    enum class AutoRefreshResult { Changed, Unchanged, Busy, Failed }
 
     private const val TAG = "DesktopRuntime"
 
@@ -99,7 +100,6 @@ object DesktopRuntime {
         }
         DesktopConfigStore.clientJsVerifier = { api, key -> jsSource?.verify(api, key) == true }
         DesktopConfigStore.siteEntryDropper = { api -> nodeSource?.dropEntry(api) }
-        DesktopConfigStore.nodeStampProvider = { url -> DesktopNodeArtifacts.remoteVersion(url) }
         val router = DesktopSpiderRouter(pySource, nodeSource, jsSource)
         spiderRouter = router
         SourceRegistry.install { DesktopSourceRegistry({ bean -> router.spider(bean) }) }
@@ -177,26 +177,25 @@ object DesktopRuntime {
         node?.preload(listOfNotNull(DesktopConfigStore.current().homeSourceBean()))
     }
 
-    fun autoRefreshSubscribe(): Boolean {
+    fun autoRefreshSubscribe(): AutoRefreshResult {
         if (DesktopPlayer.isBusy()) {
-            AppLog.i("$TAG config auto refresh skipped: player busy")
-            return false
+            AppLog.i("$TAG config auto refresh deferred: player busy")
+            return AutoRefreshResult.Busy
         }
-        val candidate = DesktopConfigStore.fetchActiveChangedBody()
-        if (candidate != null) {
-            if (DesktopPlayer.isBusy()) {
-                AppLog.i("$TAG config auto refresh dropped: player busy during fetch")
-                return false
+        return when (val fetch = DesktopConfigStore.fetchAutoRefreshCandidate()) {
+            is RefreshFetch.Ready -> {
+                if (DesktopPlayer.isBusy()) {
+                    AppLog.i("$TAG config auto refresh deferred: player busy during fetch")
+                    AutoRefreshResult.Busy
+                } else if (DesktopConfigStore.applyRefreshed(fetch.candidate)) {
+                    AutoRefreshResult.Changed
+                } else {
+                    AutoRefreshResult.Unchanged
+                }
             }
-            return DesktopConfigStore.applyRefreshedBody(candidate.first, candidate.second)
+            RefreshFetch.Retry -> AutoRefreshResult.Failed
+            RefreshFetch.Stop -> AutoRefreshResult.Unchanged
         }
-        // 普通 JSON 订阅不适用（未变化/非远程）时，再试 node md5 订阅的 catalog 重建
-        val nodeCandidate = DesktopConfigStore.fetchNodeCatalogChanged() ?: return false
-        if (DesktopPlayer.isBusy()) {
-            AppLog.i("$TAG node catalog auto refresh dropped: player busy during fetch")
-            return false
-        }
-        return DesktopConfigStore.applyNodeCatalogRefresh(nodeCandidate)
     }
 
     fun refreshConfig() {
@@ -224,7 +223,6 @@ object DesktopRuntime {
         DesktopConfigStore.siteCatalogProvider = null
         DesktopConfigStore.clientJsVerifier = null
         DesktopConfigStore.siteEntryDropper = null
-        DesktopConfigStore.nodeStampProvider = null
         try {
             activePy?.close()
         } catch (th: Throwable) {

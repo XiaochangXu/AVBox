@@ -42,7 +42,6 @@ class DesktopConfigTest {
         DesktopConfigStore.siteCatalogProvider = null
         DesktopConfigStore.clientJsVerifier = null
         DesktopConfigStore.siteEntryDropper = null
-        DesktopConfigStore.nodeStampProvider = null
     }
 
     @After
@@ -50,7 +49,6 @@ class DesktopConfigTest {
         DesktopConfigStore.siteCatalogProvider = null
         DesktopConfigStore.clientJsVerifier = null
         DesktopConfigStore.siteEntryDropper = null
-        DesktopConfigStore.nodeStampProvider = null
         DesktopConfigStore.clear()
         root.deleteRecursively()
     }
@@ -335,144 +333,189 @@ class DesktopConfigTest {
 
     @Test
     fun refreshedBodyAppliesOnlyWhenChanged() {
-        requireNotNull(DesktopConfigStore.importFromText(config, "https://host/tv"))
-        assertFalse("内容未变不得重写", DesktopConfigStore.applyRefreshedBody("https://host/tv", config))
-        assertEquals("内容未变时不能被当成丢弃", "https://host/tv", DesktopConfigStore.activeSubscribe())
-        assertEquals(2, DesktopConfigStore.current().sources.size)
+        val label = "https://host/cat/index.js.md5"
+        val nodeBody = requireNotNull(DesktopSourceConfig.sitesFromCatalog(label, catalog))
+        requireNotNull(DesktopConfigStore.importFromText(nodeBody, label))
+        DesktopConfigStore.siteCatalogProvider = { catalog }
 
-        val next = config.replace("\"json-src\"", "\"json-src2\"")
-        assertTrue("站点变化必须应用", DesktopConfigStore.applyRefreshedBody("https://host/tv", next))
-        assertNotNull(DesktopConfigStore.current().source("json-src2"))
-        assertEquals(2, DesktopConfigStore.loadFromKv().sources.size)
-        assertEquals("https://host/tv", DesktopConfigStore.activeSubscribe())
-    }
+        val before = DesktopConfigStore.current()
+        val first = fetchCandidate()
+        assertFalse("内容未变不得重写", DesktopConfigStore.applyRefreshed(first))
+        assertTrue("内容未变不得替换当前配置对象", before === DesktopConfigStore.current())
+        assertEquals("内容未变时不能被当成丢弃", label, DesktopConfigStore.activeSubscribe())
 
-    @Test
-    fun refreshedBodyDropsWhenActiveSubscriptionChanged() {
-        requireNotNull(DesktopConfigStore.importFromText(config, "https://host/a"))
-        val next = config.replace("\"json-src\"", "\"json-src2\"")
-        assertFalse(
-            "fetch 期间切换了订阅，旧订阅的响应必须丢弃",
-            DesktopConfigStore.applyRefreshedBody("https://host/b", next),
-        )
-        assertEquals("https://host/a", DesktopConfigStore.activeSubscribe())
-        assertEquals(2, DesktopConfigStore.current().sources.size)
-        assertNull(DesktopConfigStore.current().source("json-src2"))
+        val next = nodeBody.replace("\"wogg\"", "\"wogg2\"")
+        assertTrue("站点变化必须应用", DesktopConfigStore.applyRefreshed(first.copy(body = next)))
+        assertNotNull(DesktopConfigStore.current().source("wogg2"))
+        assertEquals(3, DesktopConfigStore.loadFromKv().sources.size)
+        assertEquals(label, DesktopConfigStore.activeSubscribe())
     }
 
     @Test
     fun brokenRefreshedBodyKeepsCurrentConfig() {
-        requireNotNull(DesktopConfigStore.importFromText(config, "https://host/tv"))
-        assertFalse(DesktopConfigStore.applyRefreshedBody("https://host/tv", """{"sites":[]}"""))
-        assertFalse(DesktopConfigStore.applyRefreshedBody("https://host/tv", "<html></html>"))
+        val label = "https://host/cat/index.js.md5"
+        requireNotNull(DesktopConfigStore.importFromText(config, label))
+        DesktopConfigStore.siteCatalogProvider = { catalog }
+        val base = fetchCandidate()
+
+        assertFalse(DesktopConfigStore.applyRefreshed(base.copy(body = """{"sites":[]}""")))
+        assertFalse(DesktopConfigStore.applyRefreshed(base.copy(body = "<html></html>")))
         assertEquals("坏响应不得覆盖好配置", 2, DesktopConfigStore.current().sources.size)
+        assertNull(DesktopConfigStore.current().source("wogg"))
     }
 
     @Test
     fun activeRefreshSkipsNonRemoteSubscription() {
         requireNotNull(DesktopConfigStore.importFromText(config, "local-label"))
-        assertNull(DesktopConfigStore.fetchActiveChangedBody())
+        assertEquals(RefreshFetch.Stop, DesktopConfigStore.fetchAutoRefreshCandidate())
         assertEquals(2, DesktopConfigStore.current().sources.size)
     }
 
     @Test
-    fun nodeCatalogRefreshThrottlesByStamp() {
-        val label = "https://host/cat/index.js.md5"
-        requireNotNull(DesktopConfigStore.importFromText(config, label))
-        val calls = AtomicInteger()
-        DesktopConfigStore.nodeStampProvider = { "a".repeat(32) }
-        DesktopConfigStore.siteCatalogProvider = { calls.incrementAndGet(); catalog }
-        val first = DesktopConfigStore.fetchNodeCatalogChanged()
-        assertNotNull("指纹变化必须触发 catalog", first)
-        assertTrue("站点变化必须应用", DesktopConfigStore.applyNodeCatalogRefresh(requireNotNull(first)))
-        assertEquals(1, calls.get())
-        assertNull("指纹未变不得再跑 catalog", DesktopConfigStore.fetchNodeCatalogChanged())
-        assertEquals("节流后不得重复请求", 1, calls.get())
-        DesktopConfigStore.nodeStampProvider = { "b".repeat(32) }
-        assertNotNull("指纹变化必须重新 catalog", DesktopConfigStore.fetchNodeCatalogChanged())
-        assertEquals(2, calls.get())
+    fun plainJsonFetchFailureIsRetryableAndKeepsConfig() {
+        requireNotNull(DesktopConfigStore.importFromText(config, "http://127.0.0.1:1/tv.json"))
+        assertEquals(RefreshFetch.Retry, DesktopConfigStore.fetchAutoRefreshCandidate())
+        assertEquals(2, DesktopConfigStore.current().sources.size)
+        assertEquals(2, DesktopConfigStore.loadFromKv().sources.size)
     }
 
     @Test
-    fun nodeCatalogRefreshAdvancesStampEvenWhenContentUnchanged() {
+    fun nodeCatalogRefreshUpdatesEvenWhenOuterSubscriptionUnchanged() {
+        val label = "https://host/cat/index.js.md5"
+        val oldBody = requireNotNull(DesktopSourceConfig.sitesFromCatalog(label, catalogWithDate("20261224")))
+        requireNotNull(DesktopConfigStore.importFromText(oldBody, label))
+        DesktopConfigStore.loadFromKv()
+        assertEquals("日期:20261224", DesktopConfigStore.current().source("gengxin")?.name)
+
+        DesktopConfigStore.siteCatalogProvider = { catalogWithDate("20261231") }
+        val first = fetchCandidate()
+        assertTrue("内层包站点变化必须应用", DesktopConfigStore.applyRefreshed(first))
+        assertEquals("日期:20261231", DesktopConfigStore.current().source("gengxin")?.name)
+        assertEquals("日期:20261231", DesktopConfigStore.loadFromKv().source("gengxin")?.name)
+        assertEquals("刷新不得改变当前订阅地址", label, DesktopConfigStore.activeSubscribe())
+
+        DesktopConfigStore.siteCatalogProvider = { catalogWithDate("20270101") }
+        val second = fetchCandidate()
+        assertTrue("下一次更新不能被外层订阅指纹节流", DesktopConfigStore.applyRefreshed(second))
+        assertEquals("日期:20270101", DesktopConfigStore.loadFromKv().source("gengxin")?.name)
+    }
+
+    @Test
+    fun nodeCatalogRefreshUnchangedDoesNotWriteOrThrottleNextCheck() {
         val label = "https://host/cat/index.js.md5"
         val nodeBody = requireNotNull(DesktopSourceConfig.sitesFromCatalog(label, catalog))
         requireNotNull(DesktopConfigStore.importFromText(nodeBody, label))
         val calls = AtomicInteger()
-        DesktopConfigStore.nodeStampProvider = { "c".repeat(32) }
         DesktopConfigStore.siteCatalogProvider = { calls.incrementAndGet(); catalog }
-        val candidate = requireNotNull(DesktopConfigStore.fetchNodeCatalogChanged())
-        assertFalse("内容未变不算热更新", DesktopConfigStore.applyNodeCatalogRefresh(candidate))
-        assertNull("内容未变也要推进版本戳，下次启动必须节流", DesktopConfigStore.fetchNodeCatalogChanged())
-        assertEquals(1, calls.get())
+
+        val before = DesktopConfigStore.current()
+        val first = fetchCandidate()
+        assertFalse("内容未变不得热更新", DesktopConfigStore.applyRefreshed(first))
+        assertTrue("内容未变不得替换当前配置对象", before === DesktopConfigStore.current())
+        val second = fetchCandidate()
+        assertEquals("内容未变不得推进代次", first.generation, second.generation)
+        assertEquals("未变化也不写节流戳，下次检查仍应读取 catalog", 2, calls.get())
     }
 
     @Test
     fun nodeCatalogRefreshDropsWhenActiveSubscriptionChanged() {
         val label = "https://host/cat/index.js.md5"
         requireNotNull(DesktopConfigStore.importFromText(config, label))
-        DesktopConfigStore.nodeStampProvider = { "d".repeat(32) }
         DesktopConfigStore.siteCatalogProvider = { catalog }
-        val candidate = requireNotNull(DesktopConfigStore.fetchNodeCatalogChanged())
+        val candidate = fetchCandidate()
         requireNotNull(DesktopConfigStore.importFromText(config, "https://host/other/index.js.md5"))
-        assertFalse("拉取期间切换订阅必须丢弃", DesktopConfigStore.applyNodeCatalogRefresh(candidate))
+        assertFalse("拉取期间切换订阅必须丢弃", DesktopConfigStore.applyRefreshed(candidate))
         assertEquals("https://host/other/index.js.md5", DesktopConfigStore.activeSubscribe())
         assertEquals(2, DesktopConfigStore.current().sources.size)
+        assertNull(DesktopConfigStore.current().source("wogg"))
     }
 
     @Test
-    fun nodeCatalogRefreshOnlyTargetsRemoteNodeSubscription() {
-        DesktopConfigStore.nodeStampProvider = { "e".repeat(32) }
+    fun nodeCatalogRefreshDropsWhenSameSubscriptionReimported() {
+        val label = "https://host/cat/index.js.md5"
+        requireNotNull(DesktopConfigStore.importFromText(config, label))
+        DesktopConfigStore.siteCatalogProvider = { catalog }
+        val candidate = fetchCandidate()
+
+        val reimported = config.replace("\"json-src\"", "\"json-src2\"")
+        requireNotNull(DesktopConfigStore.importFromText(reimported, label))
+        assertFalse("同订阅重新导入后旧代次结果必须丢弃", DesktopConfigStore.applyRefreshed(candidate))
+        assertNotNull(DesktopConfigStore.current().source("json-src2"))
+        assertNull(DesktopConfigStore.current().source("wogg"))
+    }
+
+    @Test
+    fun nonRefreshableTargetsStopWithoutFetch() {
         val calls = AtomicInteger()
         DesktopConfigStore.siteCatalogProvider = { calls.incrementAndGet(); catalog }
+        val localBundle = File(root, "local-node").apply { mkdirs() }
+        File(localBundle, "index.js").writeText("module.exports = {}", Charsets.UTF_8)
         val labels = listOf(
-            "https://host/tv.json",
             "https://host/spider.py",
             "file:///tmp/a.json",
             "C:\\tv\\a.json",
+            localBundle.absolutePath,
             "",
         )
         for (label in labels) {
             DesktopConfigStore.importFromText(config, label)
-            assertNull("非远端 node 订阅不得触发 catalog: $label", DesktopConfigStore.fetchNodeCatalogChanged())
+            assertEquals("非可刷新订阅应停止: $label", RefreshFetch.Stop, DesktopConfigStore.fetchAutoRefreshCandidate())
         }
         assertEquals(0, calls.get())
     }
 
     @Test
-    fun nodeCatalogRefreshSkipsWhenStampUnavailable() {
-        requireNotNull(DesktopConfigStore.importFromText(config, "https://host/cat/index.js.md5"))
-        val calls = AtomicInteger()
-        DesktopConfigStore.nodeStampProvider = { null }
-        DesktopConfigStore.siteCatalogProvider = { calls.incrementAndGet(); catalog }
-        assertNull("拿不到远端指纹不得 catalog", DesktopConfigStore.fetchNodeCatalogChanged())
-        assertEquals(0, calls.get())
-    }
-
-    @Test
-    fun nodeCatalogRefreshFailureKeepsConfigAndStamp() {
+    fun nodeCatalogRefreshFailureKeepsConfigAndRecovers() {
         val label = "https://host/cat/index.js.md5"
         requireNotNull(DesktopConfigStore.importFromText(config, label))
-        DesktopConfigStore.nodeStampProvider = { "f".repeat(32) }
+        DesktopConfigStore.siteCatalogProvider = { catalog }
+        val baseline = fetchCandidate()
+
+        DesktopConfigStore.siteCatalogProvider = null
+        assertEquals(RefreshFetch.Retry, DesktopConfigStore.fetchAutoRefreshCandidate())
         DesktopConfigStore.siteCatalogProvider = { throw IllegalStateException("node source unavailable") }
-        assertNull("catalog 失败不得产出候选", DesktopConfigStore.fetchNodeCatalogChanged())
+        assertEquals(RefreshFetch.Retry, DesktopConfigStore.fetchAutoRefreshCandidate())
+        DesktopConfigStore.siteCatalogProvider = { null }
+        assertEquals(RefreshFetch.Retry, DesktopConfigStore.fetchAutoRefreshCandidate())
+        DesktopConfigStore.siteCatalogProvider = { "{}" }
+        assertEquals(RefreshFetch.Retry, DesktopConfigStore.fetchAutoRefreshCandidate())
+        DesktopConfigStore.siteCatalogProvider = { """{"video":{"sites":[]}}""" }
+        assertEquals(RefreshFetch.Retry, DesktopConfigStore.fetchAutoRefreshCandidate())
+
         assertEquals("坏响应不得覆盖好配置", 2, DesktopConfigStore.current().sources.size)
+        assertNotNull(DesktopConfigStore.current().source("demo"))
+        assertNull(DesktopConfigStore.current().source("wogg"))
+
         DesktopConfigStore.siteCatalogProvider = { catalog }
-        assertNotNull("失败后指纹未推进，恢复后仍可刷新", DesktopConfigStore.fetchNodeCatalogChanged())
+        val recovered = fetchCandidate()
+        assertEquals("失败不得推进代次", baseline.generation, recovered.generation)
+        assertTrue("恢复后仍可刷新", DesktopConfigStore.applyRefreshed(recovered))
+        assertNotNull(DesktopConfigStore.loadFromKv().source("wogg"))
     }
 
     @Test
-    fun clearResetsNodeCatalogStamp() {
+    fun nodeCatalogClientJsExitIsNotRetried() {
+        requireNotNull(DesktopConfigStore.importFromText(config, "https://host/lmentor/index.js"))
+        DesktopConfigStore.siteCatalogProvider = {
+            throw IllegalStateException("node source exited before listening (no port reported, code=0)")
+        }
+        assertEquals("非 node 服务端属于确定性失败，不应重试", RefreshFetch.Stop, DesktopConfigStore.fetchAutoRefreshCandidate())
+        assertEquals(2, DesktopConfigStore.current().sources.size)
+    }
+
+    @Test
+    fun loadFromKvClearsLegacyNodeStampWithoutBlockingRefresh() {
         val label = "https://host/cat/index.js.md5"
         requireNotNull(DesktopConfigStore.importFromText(config, label))
-        DesktopConfigStore.nodeStampProvider = { "0".repeat(32) }
+        KV.put("desktop_node_catalog_stamp", "a".repeat(32) + ":" + "b".repeat(32))
+        assertTrue(KV.contains("desktop_node_catalog_stamp"))
+
+        DesktopConfigStore.loadFromKv()
+        assertFalse("旧的外层指纹节流键应在启动加载时清除", KV.contains("desktop_node_catalog_stamp"))
+
         DesktopConfigStore.siteCatalogProvider = { catalog }
-        val candidate = requireNotNull(DesktopConfigStore.fetchNodeCatalogChanged())
-        DesktopConfigStore.applyNodeCatalogRefresh(candidate)
-        assertNull(DesktopConfigStore.fetchNodeCatalogChanged())
-        DesktopConfigStore.clear()
-        DesktopConfigStore.importFromText(config, label)
-        assertNotNull("clear 必须清掉版本戳", DesktopConfigStore.fetchNodeCatalogChanged())
+        assertTrue(DesktopConfigStore.applyRefreshed(fetchCandidate()))
+        assertNotNull(DesktopConfigStore.current().source("wogg"))
     }
 
     @Test
@@ -559,6 +602,19 @@ class DesktopConfigTest {
         assertEquals(1, left.size)
         assertEquals("https://b2.example/tv", parseUrl(left.first()))
     }
+
+    private fun fetchCandidate(): RefreshCandidate =
+        when (val fetch = DesktopConfigStore.fetchAutoRefreshCandidate()) {
+            is RefreshFetch.Ready -> fetch.candidate
+            else -> throw AssertionError("expected ready candidate, got $fetch")
+        }
+
+    private fun catalogWithDate(date: String): String = """
+        {"video":{"sites":[
+          {"key":"nodejs_gengxin","name":"日期:$date","type":3,"api":"/spider/gengxin/3"},
+          {"key":"nodejs_wogg","name":"玩偶|4K","type":3,"api":"/spider/wogg/3"}
+        ]}}
+    """.trimIndent()
 
     private fun cipherCarrier(json: String, key: String = "1234567890123000", iv: String = "1234567890123000"): String {
         val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
